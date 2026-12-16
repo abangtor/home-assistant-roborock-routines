@@ -18,13 +18,15 @@ from roborock.exceptions import RoborockException
 
 from .api import (
     RoutineDataError,
+    _compact_json,
     async_get_raw_routines,
     async_request,
     prepare_validity_report,
 )
 from .const import CONF_ALLOW_WRITES, DOMAIN
 from .context import resolve_device
-from .restore import apply_task_response, build_plan, encoded_workflow, workflows_match
+from .restore import _rectangle, apply_task_response, build_plan, encoded_workflow, workflows_match
+from .zone_store import known_ranges, remember_ranges
 
 
 def _failure_details(err, phase):
@@ -181,9 +183,16 @@ def async_setup_restore_services(hass):
                 session = async_get_clientsession(hass)
                 current = await async_get_raw_routines(session, dict(source.data), vacuum.duid)
                 if not is_restore:
-                    snapshot = _snapshot(
-                        current, vacuum.duid, flag, rooms, call.data["zone_ranges"]
-                    )
+                    ranges = await known_ranges(hass, entry, vacuum, current, flag, archive)
+                    for key, value in call.data["zone_ranges"].items():
+                        if key in ranges and _rectangle(value) != ranges[key]:
+                            raise RoutineDataError(
+                                "Zone override conflicts with known current geometry; "
+                                "remove stale script defaults or edit geometry in the manager"
+                            )
+                    ranges.update(call.data["zone_ranges"])
+                    await remember_ranges(hass, entry, vacuum, current, flag, ranges)
+                    snapshot = _snapshot(current, vacuum.duid, flag, rooms, ranges)
                     archive["backups"][snapshot["backup_id"]] = snapshot
                     await store.async_save(archive)
                     return {
@@ -277,6 +286,7 @@ def async_setup_restore_services(hass):
 
                 try:
                     phase = "restore_context"
+                    task_ack_cache = {}
                     for item in plan["routines"]:
                         for task in item["tasks"]:
                             phase = "restore_context"
@@ -291,14 +301,19 @@ def async_setup_restore_services(hass):
                             if task["command"] not in ("set_scenes_segments", "set_scenes_zones"):
                                 raise RoutineDataError("Unsupported saved-task command")
                             phase = "native_task_request"
-                            async with asyncio.timeout(30):
-                                result = await task_channel.send_command(
-                                    task["command"], params=task["params"]
-                                )
+                            signature = _compact_json([task["command"], task["params"]])
+                            if signature in task_ack_cache:
+                                result = deepcopy(task_ack_cache[signature])
+                            else:
+                                async with asyncio.timeout(30):
+                                    result = await task_channel.send_command(
+                                        task["command"], params=task["params"]
+                                    )
                             phase = "native_task_response_validation"
                             job["pending_operation"]["response_shape"] = _response_shape(result)
                             await store.async_save(archive)
                             apply_task_response(item, task, result, flag)
+                            task_ack_cache[signature] = deepcopy(result)
                             job["completed"].append(
                                 {
                                     "routine_id": item["routine_id"],
@@ -379,6 +394,9 @@ def async_setup_restore_services(hass):
                                 "Cloud routine enablement differs from the source backup; stopped"
                             )
                         job["pending_operation"] = None
+                        # The verified new references inherit the source rectangles.
+                        ranges = {**saved.get("zone_ranges", {}), **call.data["zone_ranges"]}
+                        await remember_ranges(hass, entry, vacuum, readback, flag, ranges)
                         if call.data["clear_invalid_flags"]:
                             check_context()
                             job["pending_operation"] = {

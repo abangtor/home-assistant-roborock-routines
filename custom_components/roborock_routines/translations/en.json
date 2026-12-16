@@ -177,6 +177,114 @@
           "description": "Default false. Optionally submit an empty validity report after workflow read-back verifies. Does not enable disabled routines/schedules."
         }
       }
+    },
+    "get_management_data": {
+      "name": "Get management data",
+      "description": "Read fresh management data, geometry and recovery jobs.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        }
+      }
+    },
+    "save_routine": {
+      "name": "Save routine",
+      "description": "Preview or verify creation/modification; never starts cleaning.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "expected_revision": {
+          "name": "Expected revision"
+        },
+        "dry_run": {
+          "name": "Dry run"
+        },
+        "confirm": {
+          "name": "Confirm"
+        },
+        "routine_id": {
+          "name": "Routine id"
+        },
+        "name": {
+          "name": "Name"
+        },
+        "steps": {
+          "name": "Steps"
+        },
+        "triggers": {
+          "name": "Triggers"
+        },
+        "enabled": {
+          "name": "Enabled"
+        },
+        "allow_auto_enable": {
+          "name": "Allow auto enable"
+        },
+        "rebuild_tasks": {
+          "name": "Rebuild tasks"
+        }
+      }
+    },
+    "delete_routine": {
+      "name": "Delete routine",
+      "description": "Preview or delete one existing routine after confirmation.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "expected_revision": {
+          "name": "Expected revision"
+        },
+        "dry_run": {
+          "name": "Dry run"
+        },
+        "confirm": {
+          "name": "Confirm"
+        },
+        "routine_id": {
+          "name": "Routine id"
+        }
+      }
+    },
+    "reconcile_saved_tasks": {
+      "name": "Reconcile saved tasks",
+      "description": "Experimental: preview retained task IDs before confirmed device-wide reconciliation.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "expected_revision": {
+          "name": "Expected revision"
+        },
+        "dry_run": {
+          "name": "Dry run"
+        },
+        "confirm": {
+          "name": "Confirm"
+        }
+      }
+    },
+    "acknowledge_management_job": {
+      "name": "Acknowledge management job",
+      "description": "Record an administrator review of an unresolved job without retrying writes.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "expected_revision": {
+          "name": "Expected revision"
+        },
+        "dry_run": {
+          "name": "Dry run"
+        },
+        "confirm": {
+          "name": "Confirm"
+        },
+        "job_id": {
+          "name": "Job id"
+        }
+      }
     }
   },
   "options": {

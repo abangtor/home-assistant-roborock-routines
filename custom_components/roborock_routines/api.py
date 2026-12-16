@@ -105,13 +105,20 @@ def _compact_json(value):
         raise RoutineDataError("Payload must contain finite JSON-compatible values") from err
 
 
-async def async_request(session, source_data, method, path, *, body=None, params=None):
+async def async_request(
+    session, source_data, method, path, *, body=None, params=None, formdata=None
+):
     """Sign and send identical JSON bytes, once, without logging raw responses."""
     from aiohttp import ClientError
 
     client, user_data = authenticated_client(session, source_data)
     kwargs = {}
     signing = {}
+    if formdata is not None:
+        if body is not None:
+            raise RoutineDataError("Use either a JSON body or form data, not both")
+        kwargs["data"] = formdata
+        signing["formdata"] = formdata
     if params is not None:
         kwargs["params"] = params
         signing["params"] = params

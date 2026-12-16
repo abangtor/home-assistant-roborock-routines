@@ -1,5 +1,6 @@
 """Pure, fail-closed restore planning. No cleaning commands are sent here."""
 
+import json
 import math
 from copy import deepcopy
 
@@ -44,6 +45,15 @@ def schedule_definition(triggers):
     result = deepcopy(triggers)
     if isinstance(result, list):
         for trigger in result:
+            if isinstance(trigger, dict) and trigger.get("type") == "TIMER":
+                if isinstance(trigger.get("param"), str):
+                    try:
+                        decoded = json.loads(trigger["param"])
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                    else:
+                        if isinstance(decoded, dict):
+                            trigger["param"] = decoded
             if (
                 isinstance(trigger, dict)
                 and trigger.get("type") == "TIMER"

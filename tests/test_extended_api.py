@@ -201,3 +201,28 @@ def test_creation_rejects_nonfinite_json_parameters():
     data["action"]["items"][0]["param"]["params"]["data"][0]["repeat"] = float("nan")
     with pytest.raises(RoutineDataError, match="finite"):
         prepare_creation("Test", data, "duid-1", 12)
+
+
+async def test_rename_form_signs_and_sends_identical_form_data(source):
+    observed = []
+
+    async def transport(self, verb, url, **kwargs):
+        observed.append((verb, url, self.base_headers, kwargs))
+        return {"success": True, "result": None}
+
+    with (
+        patch.object(PreparedRequest, "request", transport),
+        patch("roborock.web_api._hawk.time.time", return_value=1234567890),
+        patch("roborock.web_api._hawk.secrets.token_urlsafe", return_value="nonce"),
+    ):
+        await async_request(
+            object(), source.data, "put", "/user/scene/123/name", formdata={"name": "Küche"}
+        )
+        expected = _get_hawk_authentication(
+            UserData.from_dict(source.data["user_data"]).rriot,
+            "/user/scene/123/name",
+            formdata={"name": "Küche"},
+        )
+    assert len(observed) == 1
+    assert observed[0][2]["Authorization"] == expected
+    assert observed[0][3] == {"data": {"name": "Küche"}}

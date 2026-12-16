@@ -435,3 +435,44 @@ async def test_storage_uses_private_atomic_store(hass, entry):
             private=True,
             atomic_writes=True,
         )
+
+
+async def test_restore_reuses_identical_registration_across_routines(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    first = saved_routine()
+    second = deepcopy(first)
+    second.update(id=456, name="Another room routine")
+    state["archive"]["backups"]["saved"] = snapshot([first, second])
+    state["current"] = decode_routines(
+        {"success": True, "result": [deepcopy(first), deepcopy(second)]}
+    )
+
+    async def cloud(session, data, method, path, **kwargs):
+        rid = int(path.split("/")[-2])
+        r = next(x for x in state["current"] if x["id"] == rid)
+        r["param"] = kwargs["body"]
+        state["current"] = decode_routines({"success": True, "result": state["current"]})
+        return {"success": True, "result": None}
+
+    request.side_effect = cloud
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["workflow_verified"]
+    props.command.send.assert_awaited_once()
+    assert all(
+        r["param"]["action"]["items"][0]["param"]["params"]["data"][0]["tid"] == "new"
+        for r in state["current"]
+    )
+
+
+async def test_backup_rejects_stale_zone_override_before_replacing_geometry(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    with patch(
+        "custom_components.roborock_routines.restore_services.known_ranges",
+        new_callable=AsyncMock,
+        return_value={"123:2:0:0": [1, 2, 3, 4]},
+    ):
+        with pytest.raises(ServiceValidationError, match="conflicts"):
+            await call(hass, "backup_routines", zone_ranges={"123:2:0:0": [10, 20, 30, 40]})
+    store.async_save.assert_not_called()
+    props.command.send.assert_not_called()
+    request.assert_not_called()

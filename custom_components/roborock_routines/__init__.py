@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from .api import RoutineDataError
 from .const import CONF_SOURCE_ENTRY_ID, DOMAIN, SERVICE_GET_ROUTINES, SOURCE_DOMAIN
 from .coordinator import RoutinesCoordinator, discover_vacuums
+from .management import async_setup_management_services
 from .restore_services import async_setup_restore_services
 from .services import async_setup_services
 
@@ -62,6 +63,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     )
     async_setup_services(hass)
     async_setup_restore_services(hass)
+    async_setup_management_services(hass)
     return True
 
 
@@ -93,8 +95,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(source.async_on_state_change(source_state_changed))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    from .frontend import async_setup_panel
+
+    await async_setup_panel(hass, entry)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        from .frontend import async_unload_panel
+
+        async_unload_panel(hass, entry)
+    return unloaded

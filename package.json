@@ -1,0 +1,15 @@
+{
+  "name": "roborock-routines-panel-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/frontend.test.mjs",
+    "test:browser": "node tests/browser-smoke.mjs",
+    "check": "prettier --check custom_components/roborock_routines/www/panel.js tests/*.mjs package.json"
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4",
+    "playwright": "1.66.0",
+    "prettier": "3.10.3"
+  }
+}

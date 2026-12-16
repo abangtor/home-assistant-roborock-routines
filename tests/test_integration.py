@@ -190,6 +190,11 @@ async def test_response_service_is_read_only_and_returns_independent_copy(hass, 
         "backup_routines",
         "get_routine_backups",
         "restore_routines",
+        "get_management_data",
+        "save_routine",
+        "delete_routine",
+        "reconcile_saved_tasks",
+        "acknowledge_management_job",
     }
 
 

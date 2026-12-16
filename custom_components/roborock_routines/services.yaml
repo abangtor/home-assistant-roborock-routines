@@ -1,6 +1,6 @@
 get_routines:
   fields:
-    device_id:
+    device_id: &id002
       required: true
       selector:
         device:
@@ -125,3 +125,79 @@ restore_routines:
       default: false
       selector:
         boolean: {}
+get_management_data:
+  fields:
+    device_id: *id002
+save_routine:
+  fields:
+    device_id: *id002
+    expected_revision: &id003
+      required: true
+      selector:
+        text: {}
+    dry_run: &id004
+      default: true
+      selector:
+        boolean: null
+    confirm: &id005
+      default: false
+      selector:
+        boolean: null
+    routine_id:
+      selector:
+        number:
+          min: 1
+          mode: box
+    name:
+      required: true
+      selector:
+        text: {}
+    steps:
+      required: true
+      selector:
+        object:
+          multiple: false
+    triggers:
+      selector:
+        object:
+          multiple: false
+    enabled:
+      default: false
+      selector:
+        boolean: null
+    allow_auto_enable:
+      default: false
+      selector:
+        boolean: null
+    rebuild_tasks:
+      default: false
+      selector:
+        boolean: null
+delete_routine:
+  fields:
+    device_id: *id002
+    expected_revision: *id003
+    dry_run: *id004
+    confirm: *id005
+    routine_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box
+reconcile_saved_tasks:
+  fields:
+    device_id: *id002
+    expected_revision: *id003
+    dry_run: *id004
+    confirm: *id005
+acknowledge_management_job:
+  fields:
+    device_id: *id002
+    expected_revision: *id003
+    dry_run: *id004
+    confirm: *id005
+    job_id:
+      required: true
+      selector:
+        text: {}

@@ -4,6 +4,19 @@ A **balcony on the official Roborock integration**, read-only by default: see th
 configuration of your Roborock app routines without replacing Core, logging in
 again, or starting a cleaning job.
 
+## Routine management (0.4)
+
+An admin-only **Roborock Routines** sidebar panel now supports creating, editing,
+renaming and deleting app routines, ordered room/zone/whole-house steps, model-aware
+mode choices, weekly schedules, calibrated map drawing, and preview/confirmation.
+Zone geometry is stored durably, settings-only edits reuse verified task references,
+and identical geometry is registered once per operation. Experimental native-task
+reconciliation is a separate, explicitly confirmed maintenance action.
+
+See the [routine manager guide](docs/ROUTINE_MANAGER.md) for installation, API
+examples, supported workflow shapes, zone migration and safety/validation limits.
+No new HA deployment or live routine mutation was performed while building 0.4.
+
 ## What it adds
 
 - A **Routine configurations** sensor on each supported **existing vacuum
@@ -18,6 +31,7 @@ The official integration and its existing routine buttons remain untouched.
 There are **no execute, delete, map-backup, or map-restore actions**, and no
 cleaning-sequence runner. Version 0.2 adds experimental creation/validity writes;
 version 0.3 adds local routine backups and a guarded two-phase routine restore.
+Version 0.4 adds the admin sidebar manager and guarded CRUD/zone lifecycle actions.
 All cloud/device writes remain disabled by default.
 
 ## Why a companion is necessary
