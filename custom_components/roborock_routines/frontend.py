@@ -66,7 +66,7 @@ async def async_setup_panel(hass, entry):
                 ),
             ]
         )
-        frontend.add_extra_js_url(hass, "/roborock_routines/icons.js?v=0.4.1")
+        frontend.add_extra_js_url(hass, "/roborock_routines/icons.js?v=0.6.1")
         websocket_api.async_register_command(hass, websocket_manager)
         data["panel_static_registered"] = True
     if not data.get("panel_entries"):
@@ -76,7 +76,7 @@ async def async_setup_panel(hass, entry):
             webcomponent_name="roborock-routines-panel",
             sidebar_title="Roborock Routines",
             sidebar_icon="roborock-routines:routines",
-            module_url="/roborock_routines/panel.js?v=0.6.0",
+            module_url="/roborock_routines/panel.js?v=0.6.1",
             require_admin=True,
             config_panel_domain=DOMAIN,
         )

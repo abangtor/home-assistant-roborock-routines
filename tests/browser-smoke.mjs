@@ -26,20 +26,21 @@ window.calls=[];const p=document.createElement('roborock-routines-panel');p.star
 const svg =
   '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#f3f8f8"/><path d="M20 20H380V280H20ZM200 20V180H380M20 180H200" fill="none" stroke="#546e7a" stroke-width="8"/><text x="70" y="100" font-size="18">Kitchen</text><text x="250" y="100" font-size="18">Hall</text></svg>';
 const server = createServer((req, res) => {
+  const pathname = new URL(req.url, "http://localhost").pathname;
   res.setHeader(
     "Content-Type",
-    ["/panel.js", "/icons.js"].includes(req.url)
+    ["/panel.js", "/icons.js"].includes(pathname)
       ? "text/javascript"
-      : req.url === "/api/map"
+      : pathname === "/api/map"
         ? "image/svg+xml"
         : "text/html",
   );
   res.end(
-    req.url === "/icons.js"
+    pathname === "/icons.js"
       ? iconSource
-      : req.url === "/panel.js"
+      : pathname === "/panel.js"
         ? source
-        : req.url === "/api/map"
+        : pathname === "/api/map"
           ? svg
           : html,
   );
@@ -74,6 +75,63 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.getByRole("heading", { name: "Your routines" }).waitFor();
+  // Guard the actual rendered glyph against merged shapes at HA icon sizes.
+  const components = await page.evaluate(async () => {
+    const result = [];
+    for (const size of [24, 32, 48]) {
+      const svg = window.panel.icon("routines");
+      svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      svg.setAttribute("width", size);
+      svg.setAttribute("height", size);
+      svg.setAttribute("fill", "black");
+      const image = new Image();
+      image.src =
+        "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg.outerHTML);
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, 0, 0);
+      const pixels = ctx.getImageData(0, 0, size, size).data;
+      const visited = new Set();
+      let count = 0;
+      for (let i = 0; i < size * size; i++) {
+        if (pixels[i * 4 + 3] < 128 || visited.has(i)) continue;
+        count++;
+        const stack = [i];
+        visited.add(i);
+        while (stack.length) {
+          const at = stack.pop(),
+            x = at % size,
+            y = Math.floor(at / size);
+          for (let dy = -1; dy <= 1; dy++)
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = x + dx,
+                ny = y + dy,
+                next = ny * size + nx;
+              if (
+                nx >= 0 &&
+                nx < size &&
+                ny >= 0 &&
+                ny < size &&
+                pixels[next * 4 + 3] >= 128 &&
+                !visited.has(next)
+              ) {
+                visited.add(next);
+                stack.push(next);
+              }
+            }
+        }
+      }
+      result.push(count);
+    }
+    return result;
+  });
+  assert.deepEqual(
+    components,
+    [3, 3, 3],
+    "Shell, lidar and brush must stay separate",
+  );
   await mkdir("/tmp/roborock-routines-ui", { recursive: true });
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({

@@ -1,6 +1,6 @@
-// Original vector mark: robot vacuum, completed step, and recurring-routine arrow.
+// Minimal robot-vacuum mark: separated shell, lidar ring and brush slot; legible at 24px.
 export const ROUTINE_ICON_PATH =
-  "M5 7.3A9.5 9.5 0 0 1 20 5l2-2v6h-6l2.5-2.5A7.5 7.5 0 0 0 6.6 8.5ZM12 7a7 7 0 1 0 0 14a7 7 0 0 0 0-14Zm0 2a5 5 0 1 1 0 10a5 5 0 0 1 0-10Zm0 1a1.3 1.3 0 1 0 0 2.6a1.3 1.3 0 0 0 0-2.6Zm-3.5 4.7 2 2 4-4 1.2 1.2-5.2 5.2-3.2-3.2Z";
+  "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18Zm0 2a7 7 0 1 1 0 14a7 7 0 0 1 0-14ZM12 6a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5Zm0 1.5a1 1 0 1 1 0 2a1 1 0 0 1 0-2ZM8.5 14.5h7a1 1 0 0 1 0 2h-7a1 1 0 0 1 0-2Z";
 export async function getIcon(name) {
   return name === "routines"
     ? { path: ROUTINE_ICON_PATH, viewBox: "0 0 24 24" }

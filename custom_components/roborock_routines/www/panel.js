@@ -1,4 +1,4 @@
-import { ROUTINE_ICON_PATH } from "./icons.js";
+import { ROUTINE_ICON_PATH } from "./icons.js?v=0.6.1";
 
 /* Local-only HA admin panel. No CDN, eval, remote scripts or credential copies. */
 const clone = (value) => JSON.parse(JSON.stringify(value));

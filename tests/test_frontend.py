@@ -41,8 +41,8 @@ async def test_panel_served_once_and_removed_only_after_last_companion(hass, ent
         hass.http.async_register_static_paths.assert_awaited_once()
         assert register.await_args.kwargs["require_admin"] is True
         assert register.await_args.kwargs["sidebar_icon"] == "roborock-routines:routines"
-        assert register.await_args.kwargs["module_url"] == "/roborock_routines/panel.js?v=0.6.0"
-        extra.assert_called_once_with(hass, "/roborock_routines/icons.js?v=0.4.1")
+        assert register.await_args.kwargs["module_url"] == "/roborock_routines/panel.js?v=0.6.1"
+        extra.assert_called_once_with(hass, "/roborock_routines/icons.js?v=0.6.1")
         assert len(hass.http.async_register_static_paths.await_args.args[0]) == 2
         hass.data["frontend_panels"] = {"roborock-routines": {}}
         async_unload_panel(hass, entry)
