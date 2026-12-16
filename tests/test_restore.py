@@ -37,6 +37,14 @@ def plan_for(saved=None, **kwargs):
     return build_plan(saved, deepcopy(saved["routines"]), {7: "Kitchen"}, 0, "duid-1", **kwargs)
 
 
+def test_unknown_backup_enablement_blocks_restore():
+    saved = snapshot()
+    saved["routines"][0].pop("enabled")
+    plan = plan_for(saved)
+    assert not plan["ready"]
+    assert "intended routine enablement" in plan["blockers"][0]["reason"]
+
+
 def test_room_name_mapping_preserves_settings_and_order():
     backup = snapshot()
     original = deepcopy(backup)

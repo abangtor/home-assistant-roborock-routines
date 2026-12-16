@@ -386,8 +386,12 @@ switched, backed up, or restored by this integration.
 Routine IDs, names, settings, step order, and timer definitions are preserved.
 A live timer configuration that differs from the backup blocks restoration;
 disabled timers are not overwritten with enabled backup timers. There is no
-explicit enable request. Unexpected routine enablement changes on workflow
-read-back stop the job instead of silently proceeding.
+explicit enable request. Read-back must match the **source backup's intended
+enablement**, not the transient disabled state after a map restore. Roborock has
+been observed automatically re-enabling a repaired workflow and clearing its
+invalid-action metadata on a successful workflow PUT. Version 0.3.1 accepts this
+when the clean source backup was enabled; a disabled backup becoming enabled
+still stops the job. No enable/disable endpoint is guessed.
 
 `clear_invalid_flags` defaults to **false**. Set it true only to submit an empty
 client-validity report **after** a routine's new workflow is read-back verified.
@@ -404,7 +408,11 @@ this companion config entry and contain private device/room/routine data, **not*
 credentials. They are not encrypted by this component. Include them in your HA
 backup, and export important snapshots before removing/recreating the companion.
 
-Inspect `get_routine_backups` after an interrupted job. A native-task timeout or
+Inspect `get_routine_backups` after an interrupted job. Version 0.3.1 records a
+safe `failure` summary (phase, exception type, controlled validation reason, and
+numeric native error code when available), plus the shape of an unsupported
+native acknowledgement. Arbitrary transport/auth payloads are not retained in
+these diagnostics. A native-task timeout or
 cloud timeout can mean the operation succeeded. The companion does **not** retry
 or automatically resume/rollback mutations; the underlying official device
 transport remains responsible for its own delivery behaviour. Some task

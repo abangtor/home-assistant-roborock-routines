@@ -1,6 +1,7 @@
 """Private local snapshots and two-phase, non-cleaning restoration of existing routines."""
 
 import asyncio
+import re
 from copy import deepcopy
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -24,6 +25,36 @@ from .api import (
 from .const import CONF_ALLOW_WRITES, DOMAIN
 from .context import resolve_device
 from .restore import apply_task_response, build_plan, encoded_workflow
+
+
+def _failure_details(err, phase):
+    """Keep useful diagnostics without saving arbitrary transport/auth payloads."""
+    details = {"phase": phase, "exception_type": type(err).__name__}
+    if isinstance(err, RoutineDataError):
+        details["reason"] = str(err)
+    elif isinstance(err, TimeoutError):
+        details["reason"] = "Request timed out; its outcome may be unknown"
+    else:
+        details["reason"] = "Request or checkpoint failed; inspect the pending operation"
+        if phase == "native_task_request" and isinstance(err, RoborockException):
+            # Only a numeric device error code is safe to extract from raw errors.
+            match = re.search(r"[\"']?code[\"']?\s*[:=]\s*(-?\d{1,10})\b", str(err))
+            if match:
+                details["native_error_code"] = int(match[1])
+    return details
+
+
+def _response_shape(response):
+    """Describe unsupported native acknowledgements without retaining raw data."""
+    shape = {"type": type(response).__name__}
+    if isinstance(response, list):
+        shape["length"] = len(response)
+        if response and isinstance(response[0], dict):
+            # Fixed protocol keys only; never copy arbitrary keys or values.
+            shape["first_item_fields"] = [
+                key for key in ("tid", "map_flag", "zones", "segs", "error") if key in response[0]
+            ]
+    return shape
 
 
 def _routine_id(value):
@@ -229,8 +260,10 @@ def async_setup_restore_services(hass):
                         )
 
                 try:
+                    phase = "restore_context"
                     for item in plan["routines"]:
                         for task in item["tasks"]:
+                            phase = "restore_context"
                             await _require_idle(properties, flag)
                             check_context()
                             job["pending_operation"] = {
@@ -241,10 +274,14 @@ def async_setup_restore_services(hass):
                             # These two methods register saved tasks; they do NOT clean.
                             if task["command"] not in ("set_scenes_segments", "set_scenes_zones"):
                                 raise RoutineDataError("Unsupported saved-task command")
+                            phase = "native_task_request"
                             async with asyncio.timeout(30):
                                 result = await properties.command.send(
                                     task["command"], params=task["params"]
                                 )
+                            phase = "native_task_response_validation"
+                            job["pending_operation"]["response_shape"] = _response_shape(result)
+                            await store.async_save(archive)
                             apply_task_response(item, task, result, flag)
                             job["completed"].append(
                                 {
@@ -255,6 +292,7 @@ def async_setup_restore_services(hass):
                             )
                             job["pending_operation"] = None
                             await store.async_save(archive)
+                        phase = "cloud_concurrency_check"
                         await _require_idle(properties, flag)
                         check_context()
                         # Refuse concurrent app edits before updating this existing routine.
@@ -273,6 +311,7 @@ def async_setup_restore_services(hass):
                             "cloud_param_update": True,
                         }
                         await store.async_save(archive)
+                        phase = "cloud_param_request"
                         await async_request(
                             session,
                             dict(source.data),
@@ -284,17 +323,28 @@ def async_setup_restore_services(hass):
                             {"routine_id": item["routine_id"], "cloud_param_acknowledged": True}
                         )
                         await store.async_save(archive)
+                        phase = "cloud_readback"
                         readback = await async_get_raw_routines(
                             session, dict(source.data), vacuum.duid
                         )
                         restored = [r for r in readback if r["id"] == item["routine_id"]]
-                        if (
-                            len(restored) != 1
-                            or restored[0]["param"] != item["workflow"]
-                            or restored[0].get("enabled") != item["previous_routine"].get("enabled")
-                        ):
+                        if len(restored) != 1:
                             raise RoutineDataError(
-                                "Cloud workflow or enablement read-back mismatch; stopped"
+                                "Cloud routine missing or duplicated on read-back"
+                            )
+                        if restored[0]["param"] != item["workflow"]:
+                            raise RoutineDataError("Cloud workflow read-back mismatch; stopped")
+                        # A map restore can disable/flag the live routine. PUT /param
+                        # may automatically re-enable it. The clean backup, not that
+                        # transient live invalid state, defines the intended outcome.
+                        job["enablement_check"] = {
+                            "routine_id": item["routine_id"],
+                            "expected": item["expected_enabled"],
+                            "actual": restored[0].get("enabled"),
+                        }
+                        if restored[0].get("enabled") != item["expected_enabled"]:
+                            raise RoutineDataError(
+                                "Cloud routine enablement differs from the source backup; stopped"
                             )
                         job["pending_operation"] = None
                         if call.data["clear_invalid_flags"]:
@@ -304,6 +354,7 @@ def async_setup_restore_services(hass):
                                 "validity_report": True,
                             }
                             await store.async_save(archive)
+                            phase = "validity_report_request"
                             await async_request(
                                 session,
                                 dict(source.data),
@@ -328,13 +379,15 @@ def async_setup_restore_services(hass):
                         "enable_request_sent": False,
                         "validity_persistence_verified": False,
                     }
-                except Exception:
+                except Exception as err:
                     # Writes are not transactional. Preserve partial progress, do not
                     # erase task registrations or blindly retry on a lost response.
                     job["status"] = "partial_or_unknown_do_not_retry_blindly"
+                    job["failure"] = _failure_details(err, phase)
                     await store.async_save(archive)
                     raise HomeAssistantError(
-                        f"Restore stopped; inspect job {job_id} "
+                        f"Restore stopped during {phase} ({job['failure']['reason']}); "
+                        f"inspect job {job_id} "
                         f"and recovery backup {recovery['backup_id']} "
                         "before any retry. Some saved-task or cloud writes may have succeeded."
                     ) from None

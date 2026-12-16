@@ -220,6 +220,87 @@ async def test_flags_are_opt_in_and_only_sent_after_verified_workflow(hass, rest
     assert not result["validity_persistence_verified"]
 
 
+async def test_map_invalidated_routine_can_return_to_clean_backup_enablement(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    state["archive"]["backups"]["saved"]["routines"][0]["enabled"] = True
+    state["current"][0].update(enabled=False, extra='{"invalidActions":[1]}')
+    original_request = request.side_effect
+
+    async def cloud(*args, **kwargs):
+        result = await original_request(*args, **kwargs)
+        # Observed OEM behaviour: updating valid task references re-enables it.
+        state["current"][0].update(enabled=True, extra=None)
+        return result
+
+    request.side_effect = cloud
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["workflow_verified"]
+    assert result["job"]["enablement_check"] == {
+        "routine_id": 123,
+        "expected": True,
+        "actual": True,
+    }
+    assert not result["enable_request_sent"]
+    assert len(request.await_args_list) == 1
+
+
+async def test_user_disabled_backup_is_not_silently_reenabled(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    original_request = request.side_effect
+
+    async def cloud(*args, **kwargs):
+        result = await original_request(*args, **kwargs)
+        state["current"][0]["enabled"] = True
+        return result
+
+    request.side_effect = cloud
+    with pytest.raises(HomeAssistantError, match="enablement differs from the source backup"):
+        await call(hass, dry_run=False, confirm=True, clear_invalid_flags=True)
+    job = next(iter(state["archive"]["jobs"].values()))
+    assert job["failure"]["phase"] == "cloud_readback"
+    assert job["enablement_check"] == {"routine_id": 123, "expected": False, "actual": True}
+    assert len(request.await_args_list) == 1
+
+
+async def test_enabled_backup_requires_enabled_readback(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    state["archive"]["backups"]["saved"]["routines"][0]["enabled"] = True
+    with pytest.raises(HomeAssistantError, match="enablement differs from the source backup"):
+        await call(hass, dry_run=False, confirm=True)
+    job = next(iter(state["archive"]["jobs"].values()))
+    assert job["enablement_check"]["actual"] is False
+
+
+async def test_malformed_acknowledgement_keeps_safe_failure_details(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    props.command.send.side_effect = None
+    props.command.send.return_value = ["untrusted response content"]
+    with pytest.raises(HomeAssistantError, match="native_task_response_validation"):
+        await call(hass, dry_run=False, confirm=True)
+    job = next(iter(state["archive"]["jobs"].values()))
+    assert job["failure"]["exception_type"] == "RoutineDataError"
+    assert job["pending_operation"]["response_shape"] == {"type": "list", "length": 1}
+    assert "untrusted response content" not in str(job)
+    request.assert_not_called()
+    assert props.command.send.await_count == 1
+
+
+async def test_native_error_code_is_kept_without_raw_transport_payload(hass, restore_setup):
+    from roborock.exceptions import RoborockException
+
+    entry, props, state, store, request = restore_setup
+    props.command.send.side_effect = RoborockException(
+        "{'code':-10000,'message':'private-device-payload'}"
+    )
+    with pytest.raises(HomeAssistantError, match="native_task_request") as caught:
+        await call(hass, dry_run=False, confirm=True)
+    job = next(iter(state["archive"]["jobs"].values()))
+    assert job["failure"]["native_error_code"] == -10000
+    assert "private-device-payload" not in str(job)
+    assert "private-device-payload" not in str(caught.value)
+    assert props.command.send.await_count == 1
+
+
 async def test_local_jobs_remain_readable_when_official_entry_unloaded(hass, restore_setup, source):
     from homeassistant.config_entries import ConfigEntryState
 

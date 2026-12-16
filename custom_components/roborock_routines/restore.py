@@ -85,6 +85,8 @@ def build_plan(snapshot, current, rooms, map_flag, duid, room_mapping=None, zone
             )
             continue
         try:
+            if type(routine.get("enabled")) is not bool:
+                raise RoutineDataError("Backup is missing the intended routine enablement")
             workflow, items = command_items(routine["param"])
             if workflow.get("triggers", []) != live.get("param", {}).get("triggers", []):
                 raise RoutineDataError(
@@ -172,6 +174,7 @@ def build_plan(snapshot, current, rooms, map_flag, duid, room_mapping=None, zone
                     "routine_id": routine["id"],
                     "name": routine["name"],
                     "workflow": workflow,
+                    "expected_enabled": routine["enabled"],
                     "tasks": tasks,
                     "previous_routine": deepcopy(live),
                 }
