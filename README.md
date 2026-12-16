@@ -1,3 +1,5 @@
+<img src="custom_components/roborock_routines/brand/icon.svg" alt="Roborock Routines icon" width="96" align="right">
+
 # Roborock Routines for Home Assistant
 
 A **balcony on the official Roborock integration**, read-only by default: see the complete

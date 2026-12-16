@@ -57,9 +57,15 @@ async def async_setup_panel(hass, entry):
                     "/roborock_routines/panel.js",
                     str(Path(__file__).parent / "www" / "panel.js"),
                     False,
-                )
+                ),
+                StaticPathConfig(
+                    "/roborock_routines/icons.js",
+                    str(Path(__file__).parent / "www" / "icons.js"),
+                    False,
+                ),
             ]
         )
+        frontend.add_extra_js_url(hass, "/roborock_routines/icons.js?v=0.4.1")
         websocket_api.async_register_command(hass, websocket_manager)
         data["panel_static_registered"] = True
     if not data.get("panel_entries"):
@@ -68,8 +74,8 @@ async def async_setup_panel(hass, entry):
             frontend_url_path=PANEL,
             webcomponent_name="roborock-routines-panel",
             sidebar_title="Roborock Routines",
-            sidebar_icon="mdi:robot-vacuum",
-            module_url="/roborock_routines/panel.js?v=0.4.0",
+            sidebar_icon="roborock-routines:routines",
+            module_url="/roborock_routines/panel.js?v=0.4.1",
             require_admin=True,
             config_panel_domain=DOMAIN,
         )

@@ -146,3 +146,13 @@ test("model mode labels are shown and unknown existing codes stay selectable", (
   assert.match(p.shadowRoot.textContent, /balanced \(102\)/);
   assert.match(p.shadowRoot.textContent, /Existing code 1999/);
 });
+
+test("custom sidebar icon is registered locally and scales to HA icon viewBox", async () => {
+  const icons = window.customIcons["roborock-routines"];
+  assert.ok(icons);
+  const icon = await icons.getIcon("routines");
+  assert.equal(icon.viewBox, "0 0 24 24");
+  assert.match(icon.path, /^M/);
+  assert.equal(await icons.getIcon("unknown"), undefined);
+  assert.deepEqual(await icons.getIconList(), [{ name: "routines" }]);
+});

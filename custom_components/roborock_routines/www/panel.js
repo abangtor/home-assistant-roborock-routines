@@ -1,3 +1,5 @@
+import { ROUTINE_ICON_PATH } from "./icons.js";
+
 /* Local-only HA admin panel. No CDN, eval, remote scripts or credential copies. */
 const clone = (value) => JSON.parse(JSON.stringify(value));
 export function affine(points) {
@@ -767,6 +769,20 @@ export class RoborockRoutinesPanel extends HTMLElement {
         {},
         this.el("h2", { text: "Roborock Routines" }),
       );
+    const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    mark.setAttribute("viewBox", "0 0 24 24");
+    mark.setAttribute("width", "36");
+    mark.setAttribute("height", "36");
+    mark.setAttribute("aria-hidden", "true");
+    mark.style.cssText = "flex:none;fill:currentColor";
+    const glyph = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "path",
+    );
+    glyph.setAttribute("d", ROUTINE_ICON_PATH);
+    mark.append(glyph);
+    header.prepend(mark);
+    header.style.cssText = "display:flex;align-items:center;gap:14px";
     root.append(
       this.el("p", {
         text: "Manage Roborock app routines using the existing official integration. Saving never sends a start-cleaning command; enabled schedules may run later. Preview every mutation; unknown outcomes are never automatically retried.",

@@ -10,6 +10,13 @@ const source = await readFile(
   ),
   "utf8",
 );
+const iconSource = await readFile(
+  new URL(
+    "../custom_components/roborock_routines/www/icons.js",
+    import.meta.url,
+  ),
+  "utf8",
+);
 const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;--primary-color:#00796b;--primary-text-color:#202020;--primary-background-color:#f5f7f8;--card-background-color:#fff;--divider-color:#d9dfe2;--secondary-text-color:#616161;--secondary-background-color:#e8f1f1;font-family:Arial}</style></head><body><script type="module">
 import '/panel.js';
 const routine={id:101,name:'Kitchen then hall',enabled:true,extra:null,param:{triggers:[]},steps:[{action_id:1,kind:'zones',zones:[[1000,1000,2000,2000]],settings:{fan_power:102,water_box_mode:200,mop_mode:300,mop_template_id:300,repeat:1}}]};
@@ -21,14 +28,20 @@ const svg =
 const server = createServer((req, res) => {
   res.setHeader(
     "Content-Type",
-    req.url === "/panel.js"
+    ["/panel.js", "/icons.js"].includes(req.url)
       ? "text/javascript"
       : req.url === "/api/map"
         ? "image/svg+xml"
         : "text/html",
   );
   res.end(
-    req.url === "/panel.js" ? source : req.url === "/api/map" ? svg : html,
+    req.url === "/icons.js"
+      ? iconSource
+      : req.url === "/panel.js"
+        ? source
+        : req.url === "/api/map"
+          ? svg
+          : html,
   );
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
