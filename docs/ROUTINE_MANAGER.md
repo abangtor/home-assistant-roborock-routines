@@ -1,4 +1,4 @@
-# Routine manager (0.5)
+# Routine manager (0.6)
 
 ## Open the interface
 
@@ -27,7 +27,7 @@ an edited draft via the panel's navigation/refresh/device picker asks before
 discarding it. A lost write response blocks applying again until refreshed and
 reviewed; read/preview validation errors leave the draft editable.
 
-Map drawing is under the zone step; exact millimetre entry remains available in
+The whole editor is enclosed in a HA-style outer card. Map drawing is under the zone step; exact millimetre entry remains available in
 **Rectangle coordinates**. **Advanced maintenance & recovery jobs** is collapsed
 by default and contains the experimental native task reconciliation and job audit.
 
@@ -57,10 +57,39 @@ rather than flattened or partially rewritten. They can still be deleted with an
 explicit preview/confirmation. Per-room Customize data is preserved when geometry
 is unchanged; changing its room/zone binding is rejected until supported safely.
 
+## Persistent maps and routine icons
+
+Under **Settings → Devices & services → Roborock Routines → Configure → Vacuum
+maps**, choose the vacuum (if the account has more than one), then its map
+camera/image entity. This is saved in the integration's Options **per vacuum**,
+not in browser storage. Refresh the routine panel after changing it. Every zone
+step uses that map automatically; there is no repeated map picker. Clearing the
+entity removes only that vacuum's map selection and preserves other Options.
+
+Choose the entity showing this vacuum's current map, with `calibration_points`
+for the original full image. Unsupported calibration, missing/unavailable images
+or a removed entity show a warning instead of guessing another map. Numeric
+rectangle entry remains available. This preference does not switch, freeze,
+restore or otherwise change the robot's map.
+
+Routine cards and editor titles have **automatic icons**: a flow containing a
+whole-house step uses a house; room-only flows use rooms; zone-only flows use a
+zone; other mixed/unsupported flows use the routine mark. In an existing routine, expand
+**Routine icon** to choose Automatic, Robot routine, Whole house, Rooms, Zones or
+Schedule. Selecting a choice saves immediately, independently of unsaved cleaning
+changes. New routines use Automatic until saved once.
+
+Overrides are stored privately in Home Assistant by account, vacuum and routine
+ID. They survive browser reloads, HA restarts, and map restores that keep the same
+routine IDs. Choosing Automatic removes the override. They are **not Roborock app
+icons** and are not inserted into exported cloud workflows. No undocumented cloud
+icon-write endpoint is assumed. The admin-only `set_routine_icon` action is local
+only, works with experimental writes disabled, and sends no robot/cloud commands.
+
 ## Write safety
 
 Read-only is still the default. Enable **Allow experimental routine writes** in
-the companion's Options to apply operations. The panel/WebSocket bridge and all
+the companion's **Options → General settings** to apply operations. The panel/WebSocket bridge and all
 management actions are admin-only. Every write requires `dry_run: false`,
 `confirm: true`, and the `expected_revision` returned by a fresh management read.
 That revision includes the routine graph, current map flag and room table. Stale
@@ -201,9 +230,9 @@ for task registration, geometry provenance and verified CRUD.
 
 ## Verification status
 
-The existing 0.3.3 map/routine recovery was live-tested previously. New 0.4/0.5 CRUD,
+The existing 0.3.3 map/routine recovery was live-tested previously. New 0.4/0.5/0.6 CRUD,
 frontend, task reuse/deduplication, storage migration, and reconciliation are tested
 with real HA/library classes and mocked robot/cloud boundaries plus a real
-Chromium desktop/mobile panel smoke test. **No 0.4/0.5 code was deployed or live
+Chromium desktop/mobile panel smoke test. **No 0.4/0.5/0.6 code was deployed or live
 create/edit/delete/reconcile operation performed as part of implementation.**
 Installation and controlled real-device validation require separate authorization.

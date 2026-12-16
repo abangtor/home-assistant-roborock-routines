@@ -201,3 +201,30 @@ acknowledge_management_job:
       required: true
       selector:
         text: {}
+
+set_routine_icon:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: roborock
+          entity:
+            domain: vacuum
+    routine_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box
+    icon:
+      required: true
+      selector:
+        select:
+          options:
+            - auto
+            - routines
+            - whole_house
+            - rooms
+            - zones
+            - calendar

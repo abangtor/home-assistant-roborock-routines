@@ -285,17 +285,61 @@
           "name": "Job id"
         }
       }
+    },
+    "set_routine_icon": {
+      "name": "Set local routine icon",
+      "description": "Save a Home Assistant-only icon override. Use auto to follow the routine configuration. No cloud or robot commands; experimental writes need not be enabled.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum"
+        },
+        "routine_id": {
+          "name": "Routine ID"
+        },
+        "icon": {
+          "name": "Icon",
+          "description": "auto, routines, whole_house, rooms, zones or calendar."
+        }
+      }
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Experimental routine writes",
+        "title": "Roborock Routines options",
+        "menu_options": {
+          "settings": "General settings",
+          "maps": "Vacuum maps"
+        }
+      },
+      "settings": {
+        "title": "General settings",
         "description": "Read actions always remain available. Enable writes only after saving routine exports and reviewing a dry-run preview. Cloud creation and validity persistence are not live-verified. Each mutation also requires dry_run: false and confirm: true.",
         "data": {
           "allow_experimental_writes": "Allow experimental routine writes"
         }
+      },
+      "maps": {
+        "title": "Select a vacuum",
+        "description": "Choose the vacuum whose map you want to configure. Each vacuum keeps its own map selection.",
+        "data": {
+          "device_id": "Vacuum"
+        }
+      },
+      "map": {
+        "title": "Map for {vacuum}",
+        "description": "Choose a camera or image entity for zone drawing. Its full image must provide calibration_points. This is saved for this vacuum and used automatically in every browser. Clear the selection to remove it. Map choice never switches or restores the robot map.",
+        "data": {
+          "map_entity_id": "Map entity"
+        }
       }
+    },
+    "error": {
+      "invalid_map": "Choose an existing camera or image entity.",
+      "vacuum_unavailable": "The selected vacuum is no longer available."
+    },
+    "abort": {
+      "no_vacuums": "Load this companion integration and its vacuum devices before configuring a map."
     }
   }
 }

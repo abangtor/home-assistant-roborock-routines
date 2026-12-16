@@ -57,7 +57,82 @@ async def test_options_default_writes_off_and_preserve_existing_options(hass, en
     instance = RoborockRoutinesOptionsFlow()
     instance.hass = hass
     instance.handler = entry.entry_id
-    form = await instance.async_step_init()
+    form = await instance.async_step_settings()
     assert form["data_schema"]({}) == {"allow_experimental_writes": False}
-    result = await instance.async_step_init({"allow_experimental_writes": True})
+    result = await instance.async_step_settings({"allow_experimental_writes": True})
     assert result["data"] == {"unrelated_future_option": 42, "allow_experimental_writes": True}
+
+
+def options_flow(hass, entry, count=1):
+    from types import SimpleNamespace
+
+    from custom_components.roborock_routines.config_flow import RoborockRoutinesOptionsFlow
+
+    entry.options = {
+        "allow_experimental_writes": False,
+        "future_option": 42,
+        "map_entities": {"device-1": "image.first", "device-2": "camera.second"},
+    }
+    entry.runtime_data = SimpleNamespace(
+        vacuums=[
+            SimpleNamespace(device_id=f"device-{i + 1}", name=f"Vacuum {i + 1}")
+            for i in range(count)
+        ]
+    )
+    hass.config_entries.async_get_known_entry.return_value = entry
+    instance = RoborockRoutinesOptionsFlow()
+    instance.hass = hass
+    instance.handler = entry.entry_id
+    return instance
+
+
+async def test_options_menu_separates_map_and_write_settings(hass, entry):
+    result = await options_flow(hass, entry).async_step_init()
+    assert result["type"] == FlowResultType.MENU
+    assert result["menu_options"] == ["settings", "maps"]
+
+
+async def test_single_vacuum_map_suggested_not_defaulted_and_persists(hass, entry):
+    instance = options_flow(hass, entry)
+    hass.states.async_set("image.first", "2026-12-16")
+    form = await instance.async_step_maps()
+    assert form["step_id"] == "map"
+    assert form["data_schema"]({}) == {}  # clearing must not reinsert the old entity
+    assert next(iter(form["data_schema"].schema)).description["suggested_value"] == "image.first"
+    hass.states.async_set("camera.new", "idle")
+    result = await instance.async_step_map({"map_entity_id": "camera.new"})
+    assert result["data"]["map_entities"] == {"device-1": "camera.new", "device-2": "camera.second"}
+    assert result["data"]["future_option"] == 42
+    assert result["data"]["allow_experimental_writes"] is False
+
+
+async def test_map_clear_only_removes_selected_vacuum(hass, entry):
+    instance = options_flow(hass, entry, 2)
+    form = await instance.async_step_maps()
+    assert form["step_id"] == "maps"
+    await instance.async_step_maps({"device_id": "device-2"})
+    result = await instance.async_step_map({})
+    assert result["data"]["map_entities"] == {"device-1": "image.first"}
+
+
+async def test_map_options_validate_selected_vacuum(hass, entry):
+    instance = options_flow(hass, entry, 2)
+    result = await instance.async_step_maps({"device_id": "not-owned"})
+    assert result["errors"] == {"base": "vacuum_unavailable"}
+
+
+async def test_map_options_reject_missing_or_wrong_entity_domain(hass, entry):
+    instance = options_flow(hass, entry)
+    await instance.async_step_maps()
+    hass.states.async_set("light.test", "on")
+    for entity_id in ("light.test", "image.missing"):
+        result = await instance.async_step_map({"map_entity_id": entity_id})
+        assert result["errors"] == {"map_entity_id": "invalid_map"}
+
+
+async def test_map_options_require_loaded_vacuums_without_blocking_general_options(hass, entry):
+    instance = options_flow(hass, entry, 0)
+    result = await instance.async_step_maps()
+    assert result["reason"] == "no_vacuums"
+    result = await instance.async_step_settings({"allow_experimental_writes": True})
+    assert result["data"]["map_entities"] == entry.options["map_entities"]

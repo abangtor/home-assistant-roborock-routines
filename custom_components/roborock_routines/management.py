@@ -26,8 +26,9 @@ from .api import (
     async_get_raw_routines,
     async_request,
 )
-from .const import CONF_ALLOW_WRITES, DOMAIN
+from .const import CONF_ALLOW_WRITES, CONF_MAP_ENTITIES, DOMAIN
 from .context import resolve_device
+from .presentation import ROUTINE_ICONS, routine_icons, save_routine_icon
 from .restore import (
     _rectangle,
     apply_task_response,
@@ -428,6 +429,13 @@ class RoutineManager:
             atomic_writes=True,
         )
         async with coordinator.mutation_lock:
+            if action == "set_icon":
+                try:
+                    return await save_routine_icon(
+                        self.hass, entry, vacuum, data["routine_id"], data["icon"]
+                    )
+                except OSError as err:
+                    raise HomeAssistantError("Unable to save the local routine icon") from err
             props = _properties(source, vacuum.duid)
             flag, rooms = await _refresh_map(props)
             session = async_get_clientsession(self.hass)
@@ -479,6 +487,12 @@ class RoutineManager:
                 return {
                     "routines": editable,
                     "mode_options": mode_options,
+                    "map_entity_id": entry.options.get(CONF_MAP_ENTITIES, {}).get(vacuum.device_id),
+                    "routine_icons": {
+                        key: value
+                        for key, value in (await routine_icons(self.hass, entry, vacuum)).items()
+                        if any(str(r["id"]) == key for r in current)
+                    },
                     "revision": token,
                     "map_flag": flag,
                     "rooms": rooms,
@@ -777,6 +791,14 @@ def async_setup_management_services(hass):
     }
     schemas = {
         "get_management_data": ("list", base),
+        "set_routine_icon": (
+            "set_icon",
+            {
+                **base,
+                vol.Required("routine_id"): vol.All(int, vol.Range(min=1)),
+                vol.Required("icon"): vol.In(ROUTINE_ICONS),
+            },
+        ),
         "save_routine": (
             "save",
             {

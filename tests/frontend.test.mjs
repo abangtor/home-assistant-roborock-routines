@@ -359,3 +359,139 @@ test("unresolved recovery jobs are prominent and block another write", async () 
   await p.commit();
   assert.equal(calls.filter((c) => c.data.dry_run === false).length, 0);
 });
+
+test("automatic routine icons follow areas and saved overrides win", () => {
+  const { p } = harness();
+  const routine = { id: 11, steps: [{ kind: "zones" }] };
+  assert.equal(p.routineIcon(routine), "zones");
+  routine.steps.push({ kind: "whole_house" });
+  assert.equal(p.routineIcon(routine), "whole_house");
+  routine.steps = [{ kind: "rooms" }];
+  assert.equal(p.routineIcon(routine), "rooms");
+  routine.steps = [{ kind: "rooms" }, { kind: "zones" }];
+  assert.equal(p.routineIcon(routine), "routines");
+  p.model.routine_icons = { 11: "calendar" };
+  assert.equal(p.routineIcon(routine), "calendar");
+  assert.equal(p.routineIcon(routine, "auto"), "routines");
+});
+
+test("configured map is used without a per-editor map selector", () => {
+  const { p } = harness();
+  p.model.map_entity_id = "image.configured";
+  p._hass.states = {
+    "image.configured": {
+      state: "idle",
+      attributes: {
+        friendly_name: "Saved floor map",
+        entity_picture: "/api/image/test",
+        calibration_points: [],
+      },
+    },
+  };
+  const picker = p.mapPicker({ zones: [] });
+  assert.equal(picker.querySelector("select"), null);
+  assert.match(picker.textContent, /Saved floor map/);
+  assert.equal(
+    picker.querySelector("a").getAttribute("href"),
+    "/config/integrations/integration/roborock_routines",
+  );
+});
+
+test("missing map doesn't silently choose another vacuum map", () => {
+  const { p } = harness();
+  p._hass.states = {
+    "image.other": { attributes: { entity_picture: "/api/other" } },
+  };
+  const picker = p.mapPicker({ zones: [] });
+  assert.match(picker.textContent, /Choose a map once in integration Options/);
+  assert.equal(picker.querySelector("canvas"), null);
+  assert.equal(picker.querySelector("img"), null);
+});
+
+test("icon save stays local and doesn't change the cleaning draft or preview", async () => {
+  const { p, calls } = harness(async () => ({
+    routine_icons: { 7: "calendar" },
+    local_only: true,
+  }));
+  p.edit({
+    id: 7,
+    name: "Rooms",
+    enabled: true,
+    steps: [p.newStep()],
+    param: { triggers: [] },
+  });
+  p.draft.name = "Unsaved new name";
+  const before = p.draftData();
+  p.preview = { action: "save", data: before, result: { plan: {} } };
+  const preview = p.preview;
+  await p.saveIcon("calendar");
+  assert.equal(calls[0].action, "set_icon");
+  assert.deepEqual(calls[0].data, {
+    device_id: "device",
+    routine_id: 7,
+    icon: "calendar",
+  });
+  assert.deepEqual(p.draftData(), before);
+  assert.equal(p.preview, preview);
+  assert.equal(p.model.routine_icons[7], "calendar");
+  assert.equal(p.model.writes_uncertain, undefined);
+  assert.ok(p.shadowRoot.querySelector(".editor"));
+});
+
+test("failed local icon save doesn't claim cloud write uncertainty", async () => {
+  const { p } = harness(async () => {
+    throw new Error("Icon storage unavailable");
+  });
+  p.model.routine_icons = { 7: "rooms" };
+  p.edit({
+    id: 7,
+    name: "Rooms",
+    enabled: true,
+    steps: [p.newStep()],
+    param: { triggers: [] },
+  });
+  await p.saveIcon("calendar");
+  assert.equal(p.model.routine_icons[7], "rooms");
+  assert.equal(p.model.writes_uncertain, undefined);
+  assert.match(p.error, /Icon storage unavailable/);
+});
+
+test("configured but non-invertible or unavailable map never opens a broken canvas", () => {
+  const { p } = harness();
+  p.model.map_entity_id = "image.configured";
+  const state = {
+    state: "idle",
+    attributes: {
+      entity_picture: "/api/map",
+      calibration_points: [
+        { map: { x: 0, y: 0 }, vacuum: { x: 0, y: 0 } },
+        { map: { x: 10, y: 0 }, vacuum: { x: 10, y: 0 } },
+        { map: { x: 0, y: 10 }, vacuum: { x: 20, y: 0 } },
+      ],
+    },
+  };
+  p._hass.states = { "image.configured": state };
+  assert.equal(p.mapPicker({ zones: [] }).querySelector("canvas"), null);
+  state.state = "unavailable";
+  assert.match(
+    p.mapPicker({ zones: [] }).textContent,
+    /configured map is unavailable/,
+  );
+});
+
+test("form controls have stable accessible labels independent of selected option", () => {
+  const { p } = harness();
+  p.edit({
+    id: 7,
+    name: "Rooms",
+    enabled: true,
+    steps: [p.newStep()],
+    param: { triggers: [] },
+  });
+  assert.equal(
+    p.shadowRoot
+      .querySelector(".icon-settings select")
+      .getAttribute("aria-label"),
+    "Icon",
+  );
+});

@@ -12,6 +12,7 @@ from .const import DOMAIN
 PANEL = "roborock-routines"
 SERVICES = {
     "list": "get_management_data",
+    "set_icon": "set_routine_icon",
     "save": "save_routine",
     "delete": "delete_routine",
     "reconcile": "reconcile_saved_tasks",
@@ -75,7 +76,7 @@ async def async_setup_panel(hass, entry):
             webcomponent_name="roborock-routines-panel",
             sidebar_title="Roborock Routines",
             sidebar_icon="roborock-routines:routines",
-            module_url="/roborock_routines/panel.js?v=0.5.0",
+            module_url="/roborock_routines/panel.js?v=0.6.0",
             require_admin=True,
             config_panel_domain=DOMAIN,
         )

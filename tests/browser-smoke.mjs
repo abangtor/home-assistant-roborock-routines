@@ -20,8 +20,8 @@ const iconSource = await readFile(
 const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;--primary-color:#00796b;--primary-text-color:#202020;--primary-background-color:#f5f7f8;--card-background-color:#fff;--divider-color:#d9dfe2;--secondary-text-color:#616161;--secondary-background-color:#e8f1f1;font-family:Arial}</style></head><body><script type="module">
 import '/panel.js';
 const routine={id:101,name:'Quick kitchen clean',enabled:true,extra:null,param:{triggers:[]},steps:[{action_id:1,kind:'zones',zones:[[1000,1000,2000,2000]],settings:{fan_power:102,water_box_mode:200,mop_mode:300,mop_template_id:300,repeat:1}}]};
-const model={revision:'example-revision',rooms:{1:'Kitchen',2:'Hall'},routines:[routine,{...routine,id:102,name:'Full house',steps:[routine.steps[0],{kind:'whole_house',settings:{fan_power:102,water_box_mode:200,mop_mode:300,repeat:1}}]},{...routine,id:103,name:'Evening rooms',enabled:false,steps:[{kind:'rooms',rooms:[1,2],settings:{fan_power:102,repeat:1}}]}],mode_options:{fan_power:{101:'quiet',102:'balanced',104:'max'},water_box_mode:{200:'off',201:'low',202:'medium'},mop_mode:{300:'standard',301:'deep'}},writes_enabled:true,jobs:{}};
-window.calls=[];const p=document.createElement('roborock-routines-panel');p.started=true;p.device='mock-device';p.devices=[{device_id:'mock-device',name:'Test robot'}];p._hass={states:{'image.mock':{attributes:{entity_picture:'/api/map',friendly_name:'Calibrated map',calibration_points:[{map:{x:0,y:0},vacuum:{x:1000,y:1000}},{map:{x:400,y:0},vacuum:{x:5000,y:1000}},{map:{x:0,y:300},vacuum:{x:1000,y:4000}}]}}},config:{time_zone:'UTC'},callWS:async m=>{window.calls.push(m);if(m.action==='list')return model;return{dry_run:true,plan:{name:m.data.name,expected_enabled:true,tasks:[],reused_tasks:[{tid:'existing',action_id:1}]}};}};p.model=model;p.selectedMap='image.mock';document.body.append(p);window.panel=p;
+const model={map_entity_id:'image.mock',routine_icons:{},revision:'example-revision',rooms:{1:'Kitchen',2:'Hall'},routines:[routine,{...routine,id:102,name:'Full house',steps:[routine.steps[0],{kind:'whole_house',settings:{fan_power:102,water_box_mode:200,mop_mode:300,repeat:1}}]},{...routine,id:103,name:'Evening rooms',enabled:false,steps:[{kind:'rooms',rooms:[1,2],settings:{fan_power:102,repeat:1}}]}],mode_options:{fan_power:{101:'quiet',102:'balanced',104:'max'},water_box_mode:{200:'off',201:'low',202:'medium'},mop_mode:{300:'standard',301:'deep'}},writes_enabled:true,jobs:{}};
+window.calls=[];const p=document.createElement('roborock-routines-panel');p.started=true;p.device='mock-device';p.devices=[{device_id:'mock-device',name:'Test robot'}];p._hass={states:{'image.mock':{attributes:{entity_picture:'/api/map',friendly_name:'Calibrated map',calibration_points:[{map:{x:0,y:0},vacuum:{x:1000,y:1000}},{map:{x:400,y:0},vacuum:{x:5000,y:1000}},{map:{x:0,y:300},vacuum:{x:1000,y:4000}}]}}},config:{time_zone:'UTC'},callWS:async m=>{window.calls.push(m);if(m.action==='list')return model;if(m.action==='set_icon'){if(m.data.icon==='auto')delete model.routine_icons[m.data.routine_id];else model.routine_icons[m.data.routine_id]=m.data.icon;return{routine_icons:{...model.routine_icons},local_only:true};}return{dry_run:true,plan:{name:m.data.name,expected_enabled:true,tasks:[],reused_tasks:[{tid:'existing',action_id:1}]}};}};p.model=model;document.body.append(p);window.panel=p;
 </script></body></html>`;
 const svg =
   '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#f3f8f8"/><path d="M20 20H380V280H20ZM200 20V180H380M20 180H200" fill="none" stroke="#546e7a" stroke-width="8"/><text x="70" y="100" font-size="18">Kitchen</text><text x="250" y="100" font-size="18">Hall</text></svg>';
@@ -93,6 +93,28 @@ try {
     false,
   );
   await page.setViewportSize({ width: 1440, height: 1100 });
+  await page
+    .getByRole("button", { name: "Edit routine", exact: true })
+    .first()
+    .click();
+  const editorStyle = await page.locator(".editor").evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      border: style.borderTopWidth,
+      style: style.borderTopStyle,
+      background: style.backgroundColor,
+    };
+  });
+  assert.equal(editorStyle.border, "1px");
+  assert.equal(editorStyle.style, "solid");
+  assert.notEqual(editorStyle.background, "rgba(0, 0, 0, 0)");
+  await page.locator(".icon-settings > summary").click();
+  await page.getByLabel("Icon", { exact: true }).selectOption("calendar");
+  await page.waitForFunction(
+    () => window.panel.model.routine_icons[101] === "calendar",
+  );
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.locator('.routine-card [data-icon="calendar"]').waitFor();
   await page
     .getByRole("button", { name: "Edit routine", exact: true })
     .first()
@@ -200,7 +222,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Browser smoke passed: zone drawing, preview only, desktop/mobile layout; screenshots /tmp/roborock-routines-ui",
+    "Browser smoke passed: configured map, framed editor, icon persistence, zone drawing, preview only, desktop/mobile layout; screenshots /tmp/roborock-routines-ui",
   );
 } finally {
   if (browser) await browser.close();

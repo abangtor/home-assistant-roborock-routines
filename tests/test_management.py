@@ -561,3 +561,50 @@ def test_customized_zone_task_is_reused_but_never_rebuilt_with_stale_zone_ids():
     d["rebuild_tasks"] = True
     with pytest.raises(RoutineDataError, match="Customized tasks"):
         plan(d, r, {})
+
+
+async def test_local_icon_saves_in_read_only_mode_without_cloud_or_map_reads(
+    hass, management_setup
+):
+    entry, props, state, _, request, _ = management_setup
+    entry.options = {"map_entities": {"device-1": "image.map"}}
+    entry.runtime_data.data = {"duid-1": state["current"]}
+    rid = state["current"][0]["id"]
+    with patch(
+        "custom_components.roborock_routines.management._refresh_map", new_callable=AsyncMock
+    ) as refresh:
+        result = await manage(hass, "set_icon", routine_id=rid, icon="calendar")
+    assert result["local_only"] is True
+    assert result["routine_icons"][str(rid)] == "calendar"
+    refresh.assert_not_called()
+    request.assert_not_called()
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+    loaded = await manage(hass, "list")
+    assert loaded["map_entity_id"] == "image.map"
+    assert loaded["routine_icons"][str(rid)] == "calendar"
+    assert loaded["writes_enabled"] is False
+
+
+async def test_local_icon_service_is_admin_only(hass, management_setup):
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+
+    hass.auth = SimpleNamespace(
+        async_get_user=AsyncMock(return_value=SimpleNamespace(is_admin=False))
+    )
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            "roborock_routines",
+            "set_routine_icon",
+            {"device_id": "device-1", "routine_id": 123, "icon": "rooms"},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id="ordinary-user"),
+        )
+
+
+async def test_map_selection_is_per_device_not_first_account_default(hass, management_setup):
+    entry, _, _, _, _, _ = management_setup
+    entry.options["map_entities"] = {"device-2": "image.other_robot"}
+    loaded = await manage(hass, "list")
+    assert loaded["map_entity_id"] is None

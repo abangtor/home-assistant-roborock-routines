@@ -13,7 +13,7 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/abangtor/home-assistant-roborock-routines/issues",
   "requirements": [],
-  "version": "0.5.0",
+  "version": "0.6.0",
   "after_dependencies": [
     "frontend"
   ]

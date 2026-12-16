@@ -53,7 +53,6 @@ export class RoborockRoutinesPanel extends HTMLElement {
     this.busy = false;
     this.error = "";
     this.preview = null;
-    this.selectedMap = "";
     this.stage = "cleaning";
     this.search = "";
     this.openStep = 0;
@@ -135,6 +134,8 @@ export class RoborockRoutinesPanel extends HTMLElement {
     this.error = "";
     this.preview = null;
     this.original = r ? clone(r) : null;
+    this.iconOpen = false;
+    this.iconNotice = "";
     if (r?.read_only_reason) {
       this.draft = null;
       this.readonly = r;
@@ -199,6 +200,7 @@ export class RoborockRoutinesPanel extends HTMLElement {
     });
   }
   field(label, input) {
+    input.setAttribute("aria-label", label);
     return this.el("label", { class: "field" }, [
       this.el("span", { text: label }),
       input,
@@ -772,11 +774,6 @@ export class RoborockRoutinesPanel extends HTMLElement {
     return accordion;
   }
   mapPicker(step) {
-    const options = Object.entries(this._hass.states).filter(
-      ([id, s]) =>
-        (id.startsWith("image.") || id.startsWith("camera.")) &&
-        s.attributes.entity_picture?.startsWith("/api/"),
-    );
     const details = this.el(
       "details",
       {
@@ -789,32 +786,58 @@ export class RoborockRoutinesPanel extends HTMLElement {
     );
     details.append(
       this.el("p", {
-        text: "Choose a calibrated map, then drag to draw a rectangle. Drawing never starts cleaning. Without a calibrated full-image map, use Rectangle coordinates instead.",
+        text: "Drag on your configured map to draw a rectangle. Drawing never starts cleaning. Without calibrated full-image coordinates, use Rectangle coordinates instead.",
       }),
     );
+    const mapId = this.model.map_entity_id;
+    const state = this._hass.states[mapId];
+    const localImage =
+      /^(image|camera)\./.test(mapId || "") &&
+      state?.attributes.entity_picture?.startsWith("/api/") &&
+      !["unavailable", "unknown"].includes(state.state);
+    const calibration = state?.attributes.calibration_points;
+    const forward =
+      localImage && Array.isArray(calibration)
+        ? affine(
+            calibration
+              .slice(0, 3)
+              .map((point) => ({ map: point?.vacuum, vacuum: point?.map })),
+          )
+        : null;
+    const convert = forward ? affine(calibration) : null;
     details.append(
-      this.select(
-        this.selectedMap,
-        [
-          ["", "Choose map"],
-          ...options.map(([id, s]) => [id, s.attributes.friendly_name || id]),
-        ],
-        (v) => {
-          this.selectedMap = v;
-          this.render();
-        },
-      ),
+      this.el("div", { class: "configured-map row" }, [
+        this.icon("zones"),
+        this.el("div", { class: "grow" }, [
+          this.el("strong", {
+            text:
+              state?.attributes.friendly_name || mapId || "No map configured",
+          }),
+          this.el("small", { text: "Saved per vacuum in integration Options" }),
+        ]),
+        this.el("a", {
+          href: "/config/integrations/integration/roborock_routines",
+          text: "Configure map",
+          "aria-label": "Configure vacuum map in integration options",
+        }),
+      ]),
     );
-    const state = this._hass.states[this.selectedMap],
-      convert = affine(state?.attributes.calibration_points);
-    if (state && !convert)
+    if (!mapId || !state || !localImage)
+      details.append(
+        this.notice(
+          !mapId
+            ? "Choose a map once in integration Options → Vacuum maps, then refresh this panel. You can still enter rectangle coordinates manually."
+            : "The configured map is unavailable or has no supported local image. Check integration Options → Vacuum maps, then refresh.",
+        ),
+      );
+    if (state && localImage && !convert)
       details.append(
         this.el("p", {
           class: "notice",
           text: "This map has no supported calibration. Enter robot map coordinates in Rectangle coordinates instead.",
         }),
       );
-    if (state && convert) {
+    if (state && localImage && convert) {
       const image = this.el("img", {
           src: state.attributes.entity_picture,
           alt: "Robot map",
@@ -823,12 +846,6 @@ export class RoborockRoutinesPanel extends HTMLElement {
         canvas = this.el("canvas"),
         wrap = this.el("div", { class: "map" });
       let start = null;
-      const forward = affine(
-        state.attributes.calibration_points.map((p) => ({
-          map: p.vacuum,
-          vacuum: p.map,
-        })),
-      );
       const draw = () => {
         const ctx = canvas.getContext("2d");
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -939,6 +956,86 @@ export class RoborockRoutinesPanel extends HTMLElement {
     button.setAttribute("title", label);
     button.append(this.icon(icon), this.el("span", { text: label }));
     return button;
+  }
+  routineIcon(routine, choice) {
+    choice ??= this.model?.routine_icons?.[routine?.id] || "auto";
+    if (
+      ["routines", "whole_house", "rooms", "zones", "calendar"].includes(choice)
+    )
+      return choice;
+    const kinds = (routine?.steps || []).map((s) => s.kind);
+    if (kinds.includes("whole_house")) return "whole_house";
+    if (kinds.length && kinds.every((k) => k === "rooms")) return "rooms";
+    if (kinds.length && kinds.every((k) => k === "zones")) return "zones";
+    return "routines";
+  }
+  async saveIcon(value) {
+    const routine = this.original;
+    if (this.busy || !routine?.id) return;
+    this.iconNotice = "";
+    this.iconOpen = true;
+    await this.work(async () => {
+      const result = await this.api("set_icon", {
+        device_id: this.device,
+        routine_id: routine.id,
+        icon: value,
+      });
+      this.model.routine_icons = result.routine_icons;
+      this.iconNotice =
+        "Icon saved in Home Assistant. Roborock routines are unchanged.";
+    });
+  }
+  iconSettings() {
+    const routine = this.draft
+      ? { ...this.draft, id: this.draft.routine_id }
+      : this.readonly;
+    const details = this.el(
+      "details",
+      {
+        class: "icon-settings advanced",
+        ...(this.iconOpen ? { open: "" } : {}),
+        ontoggle: (e) => {
+          this.iconOpen = e.target.open;
+        },
+      },
+      [
+        this.el("summary", {}, [
+          this.icon(this.routineIcon(routine)),
+          "Routine icon",
+        ]),
+      ],
+    );
+    if (this.original?.id)
+      details.append(
+        this.field(
+          "Icon",
+          this.select(
+            this.model.routine_icons?.[this.original.id] || "auto",
+            [
+              ["auto", "Automatic · from cleaning areas"],
+              ["routines", "Robot routine"],
+              ["whole_house", "Whole house"],
+              ["rooms", "Rooms"],
+              ["zones", "Zones"],
+              ["calendar", "Schedule"],
+            ],
+            (value) => this.saveIcon(value),
+          ),
+        ),
+        this.el("small", {
+          text: "Choosing an icon saves it immediately in Home Assistant only, not in the Roborock app. Automatic follows your cleaning areas.",
+        }),
+      );
+    else
+      details.append(
+        this.el("p", {
+          class: "subtitle",
+          text: "New routines get an automatic icon. Save the routine first to choose a custom icon.",
+        }),
+      );
+    if (this.iconNotice)
+      details.append(this.notice(this.iconNotice, "success"));
+    return details;
   }
   count(value, noun, plural = `${noun}s`) {
     return `${value} ${value === 1 ? noun : plural}`;
@@ -1071,7 +1168,11 @@ export class RoborockRoutinesPanel extends HTMLElement {
     for (const r of filtered) {
       const card = this.el("article", { class: "routine-card" }, [
         this.el("div", { class: "row" }, [
-          this.el("span", { class: "routine-mark" }, [this.icon("routines")]),
+          this.el(
+            "span",
+            { class: "routine-mark", "data-icon": this.routineIcon(r) },
+            [this.icon(this.routineIcon(r))],
+          ),
           this.el("span", {
             class: `chip ${r.enabled ? "enabled" : ""}`,
             text: r.enabled ? "Enabled" : "Disabled",
@@ -1249,9 +1350,16 @@ export class RoborockRoutinesPanel extends HTMLElement {
       ]),
       this.el("div", { class: "section-heading" }, [
         this.el("div", {}, [
-          this.el("h1", {
-            text: this.original ? this.original.name : "New routine",
-          }),
+          this.el("h1", { class: "editor-title" }, [
+            this.icon(
+              this.routineIcon(
+                this.draft
+                  ? { ...this.draft, id: this.draft.routine_id }
+                  : this.readonly,
+              ),
+            ),
+            this.original ? this.original.name : "New routine",
+          ]),
           this.el("p", {
             class: "subtitle",
             text: "Choose the clean. Set a schedule. Review before saving.",
@@ -1259,6 +1367,7 @@ export class RoborockRoutinesPanel extends HTMLElement {
         ]),
       ]),
     );
+    wrap.append(this.iconSettings());
     if (this.readonly) {
       wrap.append(
         this.notice(this.readonly.read_only_reason),
@@ -1499,11 +1608,11 @@ export class RoborockRoutinesPanel extends HTMLElement {
       *{box-sizing:border-box}h1,h2,h3,h4,p{margin:0}h1{font-size:26px;font-weight:500;line-height:1.3}h2{font-size:20px;font-weight:500}h3{font-size:17px;font-weight:500}h4{font-size:16px}p{margin:10px 0}header{height:64px;display:flex;align-items:center;gap:12px;padding:0 24px;border-bottom:1px solid var(--rr-line);background:var(--rr-card);position:sticky;top:0;z-index:10}header .icon{width:30px;height:30px;color:var(--rr-primary)}header h2{font-size:20px}.header-chip{margin-left:auto;color:var(--rr-muted);font-size:12px}
       main{max-width:1152px;margin:auto;padding:24px 32px 48px}.toolbar,.row,.section-heading,.footer{display:flex;align-items:center;gap:12px}.toolbar{margin-bottom:24px}.toolbar .field{margin:0;min-width:220px}.toolbar>button{margin-top:20px}.grow{flex:1;min-width:0}.section-heading{justify-content:space-between;margin:16px 0 24px}.section-heading.compact{margin:24px 0 12px}.subtitle,small{color:var(--rr-muted)}small{display:block;font-size:12px}.subtitle{margin:6px 0 0}.box,.routine-card,.step-accordion{background:var(--rr-card);border:1px solid var(--rr-line);border-radius:var(--ha-card-border-radius,12px);box-shadow:var(--ha-card-box-shadow,none)}.box{padding:24px;margin:16px 0}.routine-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;margin-top:20px}.routine-card{padding:20px;display:flex;flex-direction:column;min-width:0}.routine-card h2{margin-top:18px;overflow-wrap:anywhere}.routine-card .row{justify-content:space-between}.routine-mark{display:grid;place-items:center;width:48px;height:48px;background:var(--secondary-background-color,#f0f7fb);border-radius:50%;color:var(--rr-primary)}.routine-mark .icon{width:28px;height:28px}.chip{display:inline-flex;align-items:center;font-size:12px;border-radius:20px;background:var(--secondary-background-color,#eee);padding:4px 10px;color:var(--rr-muted)}.chip.enabled{color:var(--success-color,#2e7d32);background:color-mix(in srgb,var(--success-color,#4caf50) 12%,transparent)}.routine-flow{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0;flex:1}.flow-chip{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--rr-muted);background:var(--secondary-background-color,#f5f5f5);border-radius:6px;padding:4px 8px}.flow-chip .icon{width:16px;height:16px}
       button,input,select,textarea{font:inherit;color:inherit}button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 16px;border:1px solid transparent;background:transparent;color:var(--rr-primary);border-radius:22px;cursor:pointer;font-weight:500;line-height:1.3}button:hover:not(:disabled){background:color-mix(in srgb,var(--rr-primary) 9%,transparent)}button:disabled{opacity:.45;cursor:default}button.primary{background:var(--rr-primary);color:var(--text-primary-color,#fff)}button.primary:hover:not(:disabled){filter:brightness(.93);background:var(--rr-primary)}button.outlined{border-color:var(--rr-line)}button.danger{background:var(--error-color,#db4437);color:#fff}button.destructive{color:var(--error-color,#db4437)}button.text-button{padding-left:8px;padding-right:8px}.routine-card>button{align-self:flex-start}.icon{display:inline-block;width:24px;height:24px;flex-shrink:0;fill:currentColor;vertical-align:middle}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--rr-primary);outline-offset:3px}input:not([type=checkbox]),select,textarea{width:100%;min-height:48px;padding:12px;border:1px solid var(--rr-line);border-radius:8px;background:var(--rr-card);min-width:0}input[type=checkbox]{accent-color:var(--rr-primary);width:20px;height:20px;flex-shrink:0}.field{display:flex;flex-direction:column;gap:6px;margin:12px 0;min-width:0}.field>span{font-size:12px;color:var(--rr-muted)}.search{display:flex;align-items:center;gap:12px;border:1px solid var(--rr-line);border-radius:28px;background:var(--rr-card);padding:0 16px;max-width:420px}.search input{border:0;background:transparent}.search>.icon{color:var(--rr-muted)}.empty{grid-column:1/-1;text-align:center;padding:48px 24px}.empty>.icon{width:48px;height:48px;color:var(--rr-primary);margin-bottom:16px}.empty h2{margin:8px 0}
-      .editor{max-width:880px;margin:auto}.stages{display:flex;border-bottom:1px solid var(--rr-line);margin-bottom:24px}.stages button{flex:1;border-radius:0;min-height:60px;color:var(--rr-muted);border-bottom:3px solid transparent}.stages .selected{color:var(--rr-primary);border-bottom-color:var(--rr-primary)}.step-accordion{margin:12px 0;overflow:hidden}.step-accordion>summary{display:flex;align-items:center;gap:12px;padding:18px 20px;list-style:none;min-height:76px}.step-accordion>summary::-webkit-details-marker{display:none}.step-accordion>summary>.icon{color:var(--rr-primary)}.step-accordion[open]>summary{border-bottom:1px solid var(--rr-line)}.step-accordion[open]>summary>.icon:last-child{transform:rotate(180deg)}.number{display:grid;place-items:center;background:var(--secondary-background-color,#eef5fa);color:var(--rr-primary);border-radius:50%;width:28px;height:28px;flex-shrink:0;font-size:13px;font-weight:500}.step{padding:20px}.step>.row{flex-wrap:wrap}.step .row h3{flex:1}.step .row button{padding:8px 12px}.settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px;margin-top:16px}.zone-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;align-items:end}.zone-row>p,.zone-row>button{grid-column:1/-1}.rooms{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.rooms label{display:flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--rr-line);border-radius:24px;min-height:44px;cursor:pointer}.rooms label:has(input:checked){border-color:var(--rr-primary);background:color-mix(in srgb,var(--rr-primary) 9%,transparent)}.check-row{display:flex;align-items:center;gap:12px;min-height:48px}.check-row small{margin-top:4px}.footer{justify-content:space-between;position:sticky;bottom:0;z-index:5;background:var(--rr-card);padding:16px;margin:24px -1px 0;border-top:1px solid var(--rr-line);border-radius:0 0 12px 12px}.notice{display:flex;gap:12px;align-items:flex-start;padding:16px;background:var(--secondary-background-color,#edf6fc);border-radius:12px;margin:16px 0;overflow-wrap:anywhere}.notice>.icon{color:var(--rr-primary)}.notice.error{color:var(--error-color,#b71c1c);background:color-mix(in srgb,var(--error-color,#db4437) 10%,var(--rr-card))}.notice.error>.icon{color:inherit}.notice.success{color:var(--success-color,#2e7d32)}.review-step{display:flex;align-items:center;gap:16px;padding:16px 0;border-bottom:1px solid var(--rr-line)}.review-step>.icon{color:var(--rr-primary)}.review-step small{margin-top:4px}details{margin:12px 0}summary{cursor:pointer;min-height:44px}details.advanced>summary{display:flex;align-items:center;gap:10px;color:var(--rr-muted);font-size:13px}details.advanced>summary::after{content:'⌄';margin-left:auto}.advanced{border-top:1px solid var(--rr-line);padding-top:12px}.maintenance{margin-top:40px}textarea{font-family:monospace;min-height:100px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}.map{position:relative;margin:12px auto;max-width:650px}.map img{display:block;width:100%}.map canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}.busy{height:3px;background:var(--rr-primary);animation:pulse 1s infinite alternate}@keyframes pulse{to{opacity:.3}}@media(prefers-reduced-motion:reduce){.busy{animation:none}}
+      .editor{max-width:944px;margin:auto;padding:24px;background:var(--rr-card);border:1px solid var(--rr-line);border-radius:var(--ha-card-border-radius,12px);box-shadow:var(--ha-card-box-shadow,none)}.editor-title{display:flex;align-items:center;gap:12px;overflow-wrap:anywhere}.editor-title>.icon{color:var(--rr-primary);width:28px;height:28px}.icon-settings{margin-bottom:24px}.configured-map{border:1px solid var(--rr-line);border-radius:12px;padding:12px;flex-wrap:wrap}.configured-map>.icon{color:var(--rr-primary)}a{color:var(--rr-primary)}.stages{display:flex;border-bottom:1px solid var(--rr-line);margin-bottom:24px}.stages button{flex:1;border-radius:0;min-height:60px;color:var(--rr-muted);border-bottom:3px solid transparent}.stages .selected{color:var(--rr-primary);border-bottom-color:var(--rr-primary)}.step-accordion{margin:12px 0;overflow:hidden}.step-accordion>summary{display:flex;align-items:center;gap:12px;padding:18px 20px;list-style:none;min-height:76px}.step-accordion>summary::-webkit-details-marker{display:none}.step-accordion>summary>.icon{color:var(--rr-primary)}.step-accordion[open]>summary{border-bottom:1px solid var(--rr-line)}.step-accordion[open]>summary>.icon:last-child{transform:rotate(180deg)}.number{display:grid;place-items:center;background:var(--secondary-background-color,#eef5fa);color:var(--rr-primary);border-radius:50%;width:28px;height:28px;flex-shrink:0;font-size:13px;font-weight:500}.step{padding:20px}.step>.row{flex-wrap:wrap}.step .row h3{flex:1}.step .row button{padding:8px 12px}.settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px;margin-top:16px}.zone-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;align-items:end}.zone-row>p,.zone-row>button{grid-column:1/-1}.rooms{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.rooms label{display:flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--rr-line);border-radius:24px;min-height:44px;cursor:pointer}.rooms label:has(input:checked){border-color:var(--rr-primary);background:color-mix(in srgb,var(--rr-primary) 9%,transparent)}.check-row{display:flex;align-items:center;gap:12px;min-height:48px}.check-row small{margin-top:4px}.footer{justify-content:space-between;position:sticky;bottom:0;z-index:5;background:var(--rr-card);padding:16px;margin:24px -1px 0;border-top:1px solid var(--rr-line);border-radius:0 0 12px 12px}.notice{display:flex;gap:12px;align-items:flex-start;padding:16px;background:var(--secondary-background-color,#edf6fc);border-radius:12px;margin:16px 0;overflow-wrap:anywhere}.notice>.icon{color:var(--rr-primary)}.notice.error{color:var(--error-color,#b71c1c);background:color-mix(in srgb,var(--error-color,#db4437) 10%,var(--rr-card))}.notice.error>.icon{color:inherit}.notice.success{color:var(--success-color,#2e7d32)}.review-step{display:flex;align-items:center;gap:16px;padding:16px 0;border-bottom:1px solid var(--rr-line)}.review-step>.icon{color:var(--rr-primary)}.review-step small{margin-top:4px}details{margin:12px 0}summary{cursor:pointer;min-height:44px}details.advanced>summary{display:flex;align-items:center;gap:10px;color:var(--rr-muted);font-size:13px}details.advanced>summary::after{content:'⌄';margin-left:auto}.advanced{border-top:1px solid var(--rr-line);padding-top:12px}.maintenance{margin-top:40px}textarea{font-family:monospace;min-height:100px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}.map{position:relative;margin:12px auto;max-width:650px}.map img{display:block;width:100%}.map canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}.busy{height:3px;background:var(--rr-primary);animation:pulse 1s infinite alternate}@keyframes pulse{to{opacity:.3}}@media(prefers-reduced-motion:reduce){.busy{animation:none}}
       .editor-toolbar{justify-content:space-between}
       button.icon-button{width:44px;height:44px;padding:10px}button.icon-button>span{display:none}
       .area-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0}.area-choices .area{flex-direction:column;border:1px solid var(--rr-line);border-radius:12px;padding:16px 8px;color:var(--rr-muted)}.area-choices .selected{color:var(--rr-primary);border-color:var(--rr-primary);background:color-mix(in srgb,var(--rr-primary) 8%,transparent)}.room-order{border-bottom:1px solid var(--rr-line);padding:4px 0}.room-move>span{display:none}.schedule-review{display:flex;align-items:center;gap:12px}.schedule-review>.icon{color:var(--rr-primary)}
-      @media(max-width:600px){header{padding:0 16px}main{padding:16px 16px 32px}.header-chip{display:none}.toolbar{gap:4px}.toolbar .field{min-width:0;flex:1}.section-heading{align-items:flex-start;gap:12px;flex-wrap:wrap}h1{font-size:24px}.routine-grid{grid-template-columns:1fr}.box{padding:16px}.stages button{font-size:12px;gap:6px;padding:10px 4px}.stages .icon{width:20px;height:20px}.step{padding:16px}.step-accordion>summary{padding:14px 12px;gap:8px}.zone-row{grid-template-columns:repeat(2,minmax(0,1fr))}.footer{padding:12px 4px;gap:4px}.footer button{padding:10px 12px}.settings{gap:4px 10px}.review-step{gap:10px}.notice{padding:14px}.search{max-width:none}}
+      @media(max-width:600px){.editor{padding:12px}.configured-map a{min-height:44px;display:flex;align-items:center}header{padding:0 16px}main{padding:16px 16px 32px}.header-chip{display:none}.toolbar{gap:4px}.toolbar .field{min-width:0;flex:1}.section-heading{align-items:flex-start;gap:12px;flex-wrap:wrap}h1{font-size:24px}.routine-grid{grid-template-columns:1fr}.box{padding:16px}.stages button{font-size:12px;gap:6px;padding:10px 4px}.stages .icon{width:20px;height:20px}.step{padding:16px}.step-accordion>summary{padding:14px 12px;gap:8px}.zone-row{grid-template-columns:repeat(2,minmax(0,1fr))}.footer{padding:12px 4px;gap:4px}.footer button{padding:10px 12px}.settings{gap:4px 10px}.review-step{gap:10px}.notice{padding:14px}.search{max-width:none}}
     `,
     });
     const header = this.el("header", {}, [
