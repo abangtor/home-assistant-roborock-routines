@@ -70,15 +70,16 @@ async def async_setup_panel(hass, entry):
         websocket_api.async_register_command(hass, websocket_manager)
         data["panel_static_registered"] = True
     if not data.get("panel_entries"):
+        # Keep this a sidebar-only panel. Claiming config_panel_domain redirects
+        # HA's Configure button here and hides our native Options flow (maps).
         await panel_custom.async_register_panel(
             hass,
             frontend_url_path=PANEL,
             webcomponent_name="roborock-routines-panel",
             sidebar_title="Roborock Routines",
             sidebar_icon="roborock-routines:routines",
-            module_url="/roborock_routines/panel.js?v=0.6.1",
+            module_url="/roborock_routines/panel.js?v=0.6.2",
             require_admin=True,
-            config_panel_domain=DOMAIN,
         )
     data.setdefault("panel_entries", set()).add(entry.entry_id)
 

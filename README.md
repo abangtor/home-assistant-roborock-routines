@@ -16,6 +16,8 @@ Version 0.5 adds searchable routine cards, local action icons and a HA-themed
 room-order arrows, readable previews and unsaved-change protection.
 Version 0.6 adds a full editor frame, a persistent map per vacuum in integration
 Options, and automatic or locally saved routine icons (without cloud writes).
+Version 0.6.2 fixes Configure opening the editor: it now opens the native settings
+menu, while routine editing stays in the sidebar.
 Zone geometry is stored durably, settings-only edits reuse verified task references,
 and identical geometry is registered once per operation. Experimental native-task
 reconciliation is a separate, explicitly confirmed maintenance action.

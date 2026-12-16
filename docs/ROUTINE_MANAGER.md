@@ -8,6 +8,12 @@ no dashboard card/resource to configure. The companion still attaches to the
 existing official Roborock account/device, without another login or connection.
 Headless installations retain the service actions.
 
+The sidebar panel is for editing routines. The integration's **Configure** button
+is separate: it opens the native **General settings / Vacuum maps** Options menu.
+Version **0.6.2** fixes a registration error in 0.4–0.6.1 that redirected Configure
+to the routine editor. Update the integration, restart HA, then reload the browser
+to clear that old routing.
+
 Select a vacuum to see searchable routine cards with enabled/disabled status and
 cleaning-flow icons. Open **Edit routine**, or choose **New routine**:
 
