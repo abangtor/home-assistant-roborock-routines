@@ -1,7 +1,6 @@
 """Guarded routine CRUD with verified task reuse and durable mutation journals."""
 
 import asyncio
-import hashlib
 import json
 import re
 from copy import deepcopy
@@ -37,6 +36,7 @@ from .restore import (
     workflows_match,
 )
 from .restore_services import _failure_details, _properties, _refresh_map, _require_idle, _store
+from .revision import management_revision, revision
 from .zone_store import known_ranges, remember_ranges
 
 KINDS = {
@@ -63,19 +63,6 @@ def validate_cron(value):
                 numbers = [int(n) for n in span.split("-")]
                 if any(not low <= n <= high for n in numbers) or numbers[0] > numbers[-1]:
                     raise RoutineDataError("Cron value outside its valid range")
-
-
-def revision(routines):
-    return hashlib.sha256(
-        json.dumps(
-            sorted(routines, key=lambda r: r["id"]), sort_keys=True, separators=(",", ":")
-        ).encode()
-    ).hexdigest()
-
-
-def management_revision(routines, flag, rooms):
-    data = {"routines": revision(routines), "map_flag": flag, "rooms": rooms}
-    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def management_workflows_match(expected, actual):
@@ -588,6 +575,14 @@ class RoutineManager:
             if plan.get("tasks") and not callable(getattr(channel, "send_command", None)):
                 raise RoutineDataError("Official MQTT saved-task channel unavailable")
             journal = await store.async_load() or {"jobs": {}}
+            if any(
+                j.get("status") in ("in_progress", "partial_or_unknown_do_not_retry_blindly")
+                for j in archive.get("jobs", {}).values()
+            ):
+                raise RoutineDataError(
+                    "An unresolved restore job exists; inspect Backups recovery jobs "
+                    "before another write"
+                )
             if any(
                 j.get("status") in ("in_progress", "partial_or_unknown_do_not_retry")
                 for j in journal["jobs"].values()

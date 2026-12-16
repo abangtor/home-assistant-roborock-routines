@@ -608,3 +608,18 @@ async def test_map_selection_is_per_device_not_first_account_default(hass, manag
     entry.options["map_entities"] = {"device-2": "image.other_robot"}
     loaded = await manage(hass, "list")
     assert loaded["map_entity_id"] is None
+
+
+async def test_unresolved_restore_blocks_management_writes_until_review(hass, management_setup):
+    _, props, state, _, request, _ = management_setup
+    state["archive"]["jobs"]["restore-failed"] = {
+        "job_id": "restore-failed",
+        "status": "partial_or_unknown_do_not_retry_blindly",
+    }
+    token = management_revision(state["current"], 0, {7: "Kitchen"})
+    with pytest.raises(RoutineDataError, match="unresolved restore"):
+        await manage(hass, "save", expected_revision=token, dry_run=False, confirm=True, **draft())
+    request.assert_not_called()
+    assert not any(
+        a.args[0].startswith("set_") for a in props._mqtt_rpc_channel.send_command.await_args_list
+    )

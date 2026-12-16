@@ -6,7 +6,7 @@ A **balcony on the official Roborock integration**, read-only by default: see th
 configuration of your Roborock app routines without replacing Core, logging in
 again, or starting a cleaning job.
 
-## Routine management (0.6)
+## Routine management (0.7)
 
 An admin-only **Roborock Routines** sidebar panel now supports creating, editing,
 renaming and deleting app routines, ordered room/zone/whole-house steps, model-aware
@@ -24,7 +24,19 @@ reconciliation is a separate, explicitly confirmed maintenance action.
 
 See the [routine manager guide](docs/ROUTINE_MANAGER.md) for installation, API
 examples, supported workflow shapes, zone migration and safety/validation limits.
-No new HA deployment or live routine mutation was performed while building 0.4/0.5/0.6.
+No new HA deployment or live routine mutation was performed while building 0.4/0.5/0.6/0.7.
+
+## Local backups and restore (0.7)
+
+The sidebar now has a **Backups** screen: create named local snapshots, browse
+existing backups, select routines and review a guarded restore. The same actions
+are available as `roborock_routines.backup_routines`, `get_routine_backups` and
+`restore_routines`; existing automation calls and backup IDs remain compatible.
+`acknowledge_restore_job` records explicit review after an interrupted restore.
+
+See [local backups and service-call examples](docs/BACKUPS.md). Restore repairs
+**existing IDs**; it does not recreate deleted routines, overwrite changed schedules,
+restore the vacuum map, or start cleaning. Nothing new has been deployed to HA.
 
 ## What it adds
 

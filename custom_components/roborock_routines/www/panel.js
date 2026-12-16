@@ -56,6 +56,11 @@ export class RoborockRoutinesPanel extends HTMLElement {
     this.stage = "cleaning";
     this.search = "";
     this.openStep = 0;
+    this.view = "routines";
+    this.backupLibrary = null;
+    this.backupSelected = "";
+    this.restoreRoutineIds = [];
+    this.restoreUncertain = false;
   }
   set hass(value) {
     this._hass = value;
@@ -109,6 +114,8 @@ export class RoborockRoutinesPanel extends HTMLElement {
     this.readonly = null;
     this.original = null;
     this.baseline = null;
+    this.backupPreview = null;
+    if (this.view === "backups") await this.loadBackupList();
   }
   dirty() {
     return (
@@ -128,6 +135,7 @@ export class RoborockRoutinesPanel extends HTMLElement {
   }
   edit(r) {
     if (this.busy || !this.discard()) return;
+    this.view = "routines";
     this.stage = "cleaning";
     this.openStep = 0;
     this.mapOpen = false;
@@ -266,9 +274,12 @@ export class RoborockRoutinesPanel extends HTMLElement {
     });
   }
   pendingJobs() {
-    return Object.values(this.model?.jobs || {}).filter((j) =>
-      ["in_progress", "partial_or_unknown_do_not_retry"].includes(j.status),
-    );
+    return [
+      ...Object.values(this.model?.jobs || {}).filter((j) =>
+        ["in_progress", "partial_or_unknown_do_not_retry"].includes(j.status),
+      ),
+      ...this.restorePending(),
+    ];
   }
   async commit() {
     const preview = this.preview;
@@ -915,9 +926,451 @@ export class RoborockRoutinesPanel extends HTMLElement {
     }
     return details;
   }
+  async refreshDevice() {
+    if (this.view !== "backups") return this.load();
+    this.backupPreview = null;
+    await this.loadBackupList();
+    try {
+      this.model = await this.api("list", { device_id: this.device });
+    } catch (error) {
+      this.model = null;
+      this.error = `Live data unavailable: ${error.message || error}. Local backups remain readable.`;
+    }
+  }
+  async loadBackupList() {
+    const library = await this.api("backups", { device_id: this.device });
+    this.backupLibrary = library;
+    if (this.restoreUncertain && this.model)
+      this.model.writes_uncertain = false;
+    this.restoreUncertain = false;
+    if (!library.backups.some((b) => b.backup_id === this.backupSelected)) {
+      this.backupSelected = "";
+      this.backupPreview = null;
+    }
+  }
+  async openBackups() {
+    if (this.busy || !this.discard()) return;
+    this.draft = this.readonly = this.preview = null;
+    this.backupPreview = null;
+    this.view = "backups";
+    await this.work(() => this.loadBackupList());
+  }
+  selectBackup(backup) {
+    this.backupSelected = backup.backup_id;
+    this.restoreRoutineIds = [...(backup.routine_ids || [])];
+    this.roomMappingText = this.zoneRangesText = "{}";
+    this.backupPreview = null;
+    this.backupNotice = "";
+    this.render();
+  }
+  async backupNow() {
+    await this.work(async () => {
+      const result = await this.api("backup", {
+        device_id: this.device,
+        ...(this.backupName?.trim() ? { name: this.backupName.trim() } : {}),
+      });
+      await this.loadBackupList();
+      const saved = this.backupLibrary.backups.find(
+        (b) => b.backup_id === result.backup.backup_id,
+      );
+      if (saved) this.selectBackup(saved);
+      this.backupName = "";
+      this.backupNotice = `Backup saved locally in Home Assistant. ID: ${result.backup.backup_id}`;
+    });
+  }
+  restorePending() {
+    return Object.values(this.backupLibrary?.jobs || {}).filter((j) =>
+      ["in_progress", "partial_or_unknown_do_not_retry_blindly"].includes(
+        j.status,
+      ),
+    );
+  }
+  parseMapping(text) {
+    const value = JSON.parse(text || "{}");
+    if (!value || Array.isArray(value) || typeof value !== "object")
+      throw new Error("Mappings and zone coordinates must be JSON objects");
+    return value;
+  }
+  async previewRestore() {
+    if (!this.backupSelected || !this.restoreRoutineIds?.length) return;
+    await this.work(async () => {
+      this.backupPreview = null;
+      if (!this.model)
+        this.model = await this.api("list", { device_id: this.device });
+      const data = {
+        device_id: this.device,
+        backup_id: this.backupSelected,
+        routine_ids: [...this.restoreRoutineIds],
+        expected_revision: this.model.revision,
+        room_mapping: this.parseMapping(this.roomMappingText),
+        zone_ranges: this.parseMapping(this.zoneRangesText),
+        clear_invalid_flags: false,
+      };
+      const result = await this.api("restore", {
+        ...data,
+        dry_run: true,
+        confirm: false,
+      });
+      if (!result.current_revision || !result.plan)
+        throw new Error(
+          "A guarded restore preview is unavailable. Update the integration and refresh.",
+        );
+      this.backupPreview = {
+        data: { ...data, expected_revision: result.current_revision },
+        result,
+      };
+    });
+  }
+  async commitRestore() {
+    const preview = this.backupPreview;
+    if (
+      !preview?.result.plan.ready ||
+      this.busy ||
+      !this.model?.writes_enabled ||
+      this.model.writes_uncertain ||
+      this.restoreUncertain ||
+      this.restorePending().length ||
+      this.pendingJobs().length
+    )
+      return;
+    if (
+      !window.confirm(
+        "Restore these existing Roborock routines from this exact local backup? Saved tasks may be registered and routines may be re-enabled. Enabled schedules may run later. This does not restore the map or start cleaning.",
+      )
+    )
+      return;
+    this.backupPreview = null; // Never replay after a lost answer.
+    await this.work(async () => {
+      try {
+        const result = await this.api("restore", {
+          ...preview.data,
+          dry_run: false,
+          confirm: true,
+        });
+        if (result.status === "blocked_before_writes") {
+          this.backupNotice =
+            "Restore was blocked before writes. Refresh status and create another preview.";
+          await this.loadBackupList();
+          return;
+        }
+        if (!result.workflow_verified)
+          throw new Error(
+            "Restore outcome is not verified; refresh backups and inspect its recovery job. Do not retry.",
+          );
+        this.backupNotice = `Routine workflows verified. Cleaning was not started or tested. Job: ${result.job.job_id}`;
+        await this.load();
+        await this.loadBackupList();
+      } catch (error) {
+        this.restoreUncertain = true;
+        if (this.model) this.model.writes_uncertain = true;
+        throw error;
+      }
+    });
+  }
+  async acknowledgeRestore(job) {
+    if (
+      !window.confirm(
+        "Have you inspected this job and the current robot/cloud state? Acknowledging records your review only. It does not retry, undo, or resume the restore.",
+      )
+    )
+      return;
+    await this.work(async () => {
+      await this.api("acknowledge_restore", {
+        device_id: this.device,
+        job_id: job.job_id,
+        confirm: true,
+      });
+      this.backupPreview = null;
+      await this.loadBackupList();
+    });
+  }
+  backupScreen() {
+    const wrap = this.el("section", { class: "backup-screen" });
+    wrap.append(
+      this.el("div", { class: "section-heading" }, [
+        this.el("div", {}, [
+          this.el("h1", { text: "Routine backups" }),
+          this.el("p", {
+            class: "subtitle",
+            text: "Private snapshots stored on your Home Assistant host, not in the browser.",
+          }),
+        ]),
+        this.action("Refresh backups", "refresh", () =>
+          this.work(() => this.loadBackupList()),
+        ),
+      ]),
+    );
+    const name = this.input(this.backupName || "", (value) => {
+      this.backupName = value;
+    });
+    name.maxLength = 120;
+    wrap.append(
+      this.el("section", { class: "box backup-create" }, [
+        this.field("Backup name (optional)", name),
+        this.action(
+          "Back up now",
+          "backup",
+          () => this.backupNow(),
+          !this.model,
+          "primary",
+        ),
+        this.el("small", {
+          text: "Captures workflows, schedules, room names, map ID and known zone coordinates. No robot or cloud changes. Read-only mode is sufficient.",
+        }),
+      ]),
+    );
+    if (this.backupNotice) wrap.append(this.notice(this.backupNotice));
+    if (this.restoreUncertain)
+      wrap.append(
+        this.notice(
+          "Restore outcome unknown. Do not repeat it. Refresh backups to inspect the durable recovery job.",
+          "error",
+        ),
+      );
+    if (!this.model)
+      wrap.append(
+        this.notice(
+          "Live routine data is unavailable. Local backups remain readable; a new backup or restore needs the official integration online.",
+        ),
+      );
+    const library = this.backupLibrary;
+    if (!library) {
+      wrap.append(
+        this.notice(
+          "Open or refresh the local backup library to list snapshots.",
+        ),
+      );
+      return wrap;
+    }
+    const layout = this.el("div", { class: "backup-layout" }),
+      list = this.el("aside", {
+        class: "backup-list",
+        "aria-label": "Saved backups",
+      }),
+      content = this.el("div");
+    const backups = [...library.backups].sort((a, b) =>
+      String(b.created_at).localeCompare(String(a.created_at)),
+    );
+    if (!backups.length)
+      list.append(
+        this.el("p", {
+          class: "box",
+          text: "No local backups yet. Create your first snapshot above.",
+        }),
+      );
+    backups.forEach((backup) => {
+      const button = this.button(
+        "",
+        () => this.selectBackup(backup),
+        false,
+        backup.backup_id === this.backupSelected
+          ? "backup-item selected"
+          : "backup-item",
+      );
+      const date = new Date(backup.created_at);
+      button.append(
+        this.icon("backup"),
+        this.el("span", { class: "grow" }, [
+          this.el("strong", { text: backup.name || "Routine snapshot" }),
+          this.el("small", {
+            text: Number.isNaN(date.getTime())
+              ? backup.created_at
+              : date.toLocaleString(),
+          }),
+          this.el("small", {
+            text: `${this.count(backup.routine_count ?? backup.routine_names?.length ?? 0, "routine")} · map ${backup.map_flag}${backup.kind === "pre_restore" ? " · safety snapshot" : ""}`,
+          }),
+        ]),
+      );
+      button.setAttribute(
+        "aria-pressed",
+        String(backup.backup_id === this.backupSelected),
+      );
+      list.append(button);
+    });
+    const selected = library.backups.find(
+      (b) => b.backup_id === this.backupSelected,
+    );
+    if (selected) {
+      const card = this.el("section", { class: "box" }, [
+        this.el("h2", { text: selected.name || "Routine snapshot" }),
+        this.el("small", {
+          class: "backup-id",
+          text: `Backup ID: ${selected.backup_id}`,
+        }),
+        this.el("h3", { text: "Routines to restore" }),
+      ]);
+      (selected.routine_ids || []).forEach((id, index) =>
+        card.append(
+          this.el("label", { class: "check-row" }, [
+            this.el("input", {
+              type: "checkbox",
+              checked: this.restoreRoutineIds.includes(id),
+              disabled: this.busy,
+              onchange: (event) => {
+                this.restoreRoutineIds = event.target.checked
+                  ? [...this.restoreRoutineIds, id]
+                  : this.restoreRoutineIds.filter((rid) => rid !== id);
+                this.backupPreview = null;
+                this.render();
+              },
+            }),
+            selected.routine_names[index] || `Routine ${id}`,
+          ]),
+        ),
+      );
+      card.append(
+        this.notice(
+          "Restore repairs existing routine IDs only. Missing/renamed routines or changed schedules block restoration. The map is never restored or switched. Enabled schedules may run later.",
+        ),
+      );
+      const mappings = this.details(
+        "Advanced room mapping and zone coordinates",
+        [
+          this.el("p", {
+            class: "subtitle",
+            text: "Only supply confirmed mappings/original map-millimetre rectangles. Nothing is guessed.",
+          }),
+        ],
+      );
+      for (const [property, label] of [
+        ["roomMappingText", "Room mapping JSON"],
+        ["zoneRangesText", "Zone rectangles JSON"],
+      ])
+        mappings.append(
+          this.field(
+            label,
+            this.el("textarea", {
+              rows: 4,
+              value: this[property] || "{}",
+              disabled: this.busy,
+              onchange: (event) => {
+                this[property] = event.target.value;
+                this.backupPreview = null;
+                this.render();
+              },
+            }),
+          ),
+        );
+      card.append(
+        mappings,
+        this.action(
+          "Preview restore",
+          "restore",
+          () => this.previewRestore(),
+          !this.restoreRoutineIds.length,
+          "primary",
+        ),
+      );
+      if (!this.model?.writes_enabled)
+        card.append(
+          this.el("small", {
+            text: "Preview is available in read-only mode. Applying requires Allow experimental routine writes in integration Options.",
+          }),
+        );
+      content.append(card);
+    } else
+      content.append(
+        this.el("section", { class: "box empty" }, [
+          this.icon("backup"),
+          this.el("h2", { text: "Choose a snapshot" }),
+          this.el("p", {
+            text: "Select a backup to choose routines and generate a guarded restore preview.",
+          }),
+        ]),
+      );
+    if (this.backupPreview) {
+      const plan = this.backupPreview.result.plan;
+      const review = this.el("section", { class: "box restore-review" }, [
+        this.el("h2", {
+          text: plan.ready
+            ? "Review routine restore"
+            : "Restore needs attention",
+        }),
+      ]);
+      for (const item of plan.routines || [])
+        review.append(
+          this.el("p", {}, [
+            this.icon("routines"),
+            ` ${item.name} · ${this.count(item.tasks?.length || 0, "saved task registration")}`,
+          ]),
+        );
+      for (const blocker of plan.blockers || [])
+        review.append(
+          this.notice(
+            `${blocker.routine_id ? `Routine ${blocker.routine_id}: ` : ""}${blocker.reason}`,
+            "error",
+          ),
+        );
+      review.append(
+        this.notice(
+          "Restoring can allocate saved-task slots on the vacuum. A local pre-restore safety snapshot and durable job are recorded before changes. No automatic retry or cleanup is performed.",
+        ),
+        this.details("Exact restore plan", [
+          this.el("pre", {
+            text: JSON.stringify(this.backupPreview.result, null, 2),
+          }),
+        ]),
+        this.el("div", { class: "footer" }, [
+          this.action("Cancel restore preview", "back", () => {
+            this.backupPreview = null;
+            this.render();
+          }),
+          this.action(
+            "Confirm restore",
+            "restore",
+            () => this.commitRestore(),
+            !plan.ready ||
+              !this.model?.writes_enabled ||
+              this.model?.writes_uncertain ||
+              this.restoreUncertain ||
+              this.restorePending().length > 0 ||
+              this.pendingJobs().length > 0,
+            "primary",
+          ),
+        ]),
+      );
+      content.append(review);
+    }
+    layout.append(list, content);
+    wrap.append(layout);
+    const jobs = this.details("Restore recovery jobs", []);
+    if (this.restorePending().length) {
+      jobs.open = true;
+      wrap.append(
+        this.notice(
+          "Unresolved restore jobs require inspection and explicit acknowledgement before another interactive restore.",
+          "error",
+        ),
+      );
+    }
+    Object.values(library.jobs || {})
+      .reverse()
+      .forEach((job) => {
+        const detail = this.details(`${job.job_id}: ${job.status}`, [
+          this.el("pre", { text: JSON.stringify(job, null, 2) }),
+        ]);
+        if (
+          ["in_progress", "partial_or_unknown_do_not_retry_blindly"].includes(
+            job.status,
+          )
+        )
+          detail.append(
+            this.action("Acknowledge after reviewing restore", "check", () =>
+              this.acknowledgeRestore(job),
+            ),
+          );
+        jobs.append(detail);
+      });
+    wrap.append(jobs);
+    return wrap;
+  }
   icon(name) {
     const paths = {
       routines: ROUTINE_ICON_PATH,
+      backup: "M4 3h16v18H4V3zm2 2v4h12V5H6zm6 7-4 4h3v3h2v-3h3l-4-4z",
+      restore:
+        "M12 4a8 8 0 1 1-8 8H2a10 10 0 1 0 3-7L2 2v8h8L6.4 6.4A8 8 0 0 1 12 4z",
       add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z",
       whole_house: "M12 3 2 12h3v9h6v-6h2v6h6v-9h3L12 3z",
       rooms: "M3 3h18v18H3V3zm2 2v6h6V5H5zm8 0v14h6V5h-6zM5 13v6h6v-6H5z",
@@ -1609,9 +2062,11 @@ export class RoborockRoutinesPanel extends HTMLElement {
       main{max-width:1152px;margin:auto;padding:24px 32px 48px}.toolbar,.row,.section-heading,.footer{display:flex;align-items:center;gap:12px}.toolbar{margin-bottom:24px}.toolbar .field{margin:0;min-width:220px}.toolbar>button{margin-top:20px}.grow{flex:1;min-width:0}.section-heading{justify-content:space-between;margin:16px 0 24px}.section-heading.compact{margin:24px 0 12px}.subtitle,small{color:var(--rr-muted)}small{display:block;font-size:12px}.subtitle{margin:6px 0 0}.box,.routine-card,.step-accordion{background:var(--rr-card);border:1px solid var(--rr-line);border-radius:var(--ha-card-border-radius,12px);box-shadow:var(--ha-card-box-shadow,none)}.box{padding:24px;margin:16px 0}.routine-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;margin-top:20px}.routine-card{padding:20px;display:flex;flex-direction:column;min-width:0}.routine-card h2{margin-top:18px;overflow-wrap:anywhere}.routine-card .row{justify-content:space-between}.routine-mark{display:grid;place-items:center;width:48px;height:48px;background:var(--secondary-background-color,#f0f7fb);border-radius:50%;color:var(--rr-primary)}.routine-mark .icon{width:28px;height:28px}.chip{display:inline-flex;align-items:center;font-size:12px;border-radius:20px;background:var(--secondary-background-color,#eee);padding:4px 10px;color:var(--rr-muted)}.chip.enabled{color:var(--success-color,#2e7d32);background:color-mix(in srgb,var(--success-color,#4caf50) 12%,transparent)}.routine-flow{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0;flex:1}.flow-chip{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--rr-muted);background:var(--secondary-background-color,#f5f5f5);border-radius:6px;padding:4px 8px}.flow-chip .icon{width:16px;height:16px}
       button,input,select,textarea{font:inherit;color:inherit}button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 16px;border:1px solid transparent;background:transparent;color:var(--rr-primary);border-radius:22px;cursor:pointer;font-weight:500;line-height:1.3}button:hover:not(:disabled){background:color-mix(in srgb,var(--rr-primary) 9%,transparent)}button:disabled{opacity:.45;cursor:default}button.primary{background:var(--rr-primary);color:var(--text-primary-color,#fff)}button.primary:hover:not(:disabled){filter:brightness(.93);background:var(--rr-primary)}button.outlined{border-color:var(--rr-line)}button.danger{background:var(--error-color,#db4437);color:#fff}button.destructive{color:var(--error-color,#db4437)}button.text-button{padding-left:8px;padding-right:8px}.routine-card>button{align-self:flex-start}.icon{display:inline-block;width:24px;height:24px;flex-shrink:0;fill:currentColor;vertical-align:middle}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--rr-primary);outline-offset:3px}input:not([type=checkbox]),select,textarea{width:100%;min-height:48px;padding:12px;border:1px solid var(--rr-line);border-radius:8px;background:var(--rr-card);min-width:0}input[type=checkbox]{accent-color:var(--rr-primary);width:20px;height:20px;flex-shrink:0}.field{display:flex;flex-direction:column;gap:6px;margin:12px 0;min-width:0}.field>span{font-size:12px;color:var(--rr-muted)}.search{display:flex;align-items:center;gap:12px;border:1px solid var(--rr-line);border-radius:28px;background:var(--rr-card);padding:0 16px;max-width:420px}.search input{border:0;background:transparent}.search>.icon{color:var(--rr-muted)}.empty{grid-column:1/-1;text-align:center;padding:48px 24px}.empty>.icon{width:48px;height:48px;color:var(--rr-primary);margin-bottom:16px}.empty h2{margin:8px 0}
       .editor{max-width:944px;margin:auto;padding:24px;background:var(--rr-card);border:1px solid var(--rr-line);border-radius:var(--ha-card-border-radius,12px);box-shadow:var(--ha-card-box-shadow,none)}.editor-title{display:flex;align-items:center;gap:12px;overflow-wrap:anywhere}.editor-title>.icon{color:var(--rr-primary);width:28px;height:28px}.icon-settings{margin-bottom:24px}.configured-map{border:1px solid var(--rr-line);border-radius:12px;padding:12px;flex-wrap:wrap}.configured-map>.icon{color:var(--rr-primary)}a{color:var(--rr-primary)}.stages{display:flex;border-bottom:1px solid var(--rr-line);margin-bottom:24px}.stages button{flex:1;border-radius:0;min-height:60px;color:var(--rr-muted);border-bottom:3px solid transparent}.stages .selected{color:var(--rr-primary);border-bottom-color:var(--rr-primary)}.step-accordion{margin:12px 0;overflow:hidden}.step-accordion>summary{display:flex;align-items:center;gap:12px;padding:18px 20px;list-style:none;min-height:76px}.step-accordion>summary::-webkit-details-marker{display:none}.step-accordion>summary>.icon{color:var(--rr-primary)}.step-accordion[open]>summary{border-bottom:1px solid var(--rr-line)}.step-accordion[open]>summary>.icon:last-child{transform:rotate(180deg)}.number{display:grid;place-items:center;background:var(--secondary-background-color,#eef5fa);color:var(--rr-primary);border-radius:50%;width:28px;height:28px;flex-shrink:0;font-size:13px;font-weight:500}.step{padding:20px}.step>.row{flex-wrap:wrap}.step .row h3{flex:1}.step .row button{padding:8px 12px}.settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px;margin-top:16px}.zone-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;align-items:end}.zone-row>p,.zone-row>button{grid-column:1/-1}.rooms{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.rooms label{display:flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--rr-line);border-radius:24px;min-height:44px;cursor:pointer}.rooms label:has(input:checked){border-color:var(--rr-primary);background:color-mix(in srgb,var(--rr-primary) 9%,transparent)}.check-row{display:flex;align-items:center;gap:12px;min-height:48px}.check-row small{margin-top:4px}.footer{justify-content:space-between;position:sticky;bottom:0;z-index:5;background:var(--rr-card);padding:16px;margin:24px -1px 0;border-top:1px solid var(--rr-line);border-radius:0 0 12px 12px}.notice{display:flex;gap:12px;align-items:flex-start;padding:16px;background:var(--secondary-background-color,#edf6fc);border-radius:12px;margin:16px 0;overflow-wrap:anywhere}.notice>.icon{color:var(--rr-primary)}.notice.error{color:var(--error-color,#b71c1c);background:color-mix(in srgb,var(--error-color,#db4437) 10%,var(--rr-card))}.notice.error>.icon{color:inherit}.notice.success{color:var(--success-color,#2e7d32)}.review-step{display:flex;align-items:center;gap:16px;padding:16px 0;border-bottom:1px solid var(--rr-line)}.review-step>.icon{color:var(--rr-primary)}.review-step small{margin-top:4px}details{margin:12px 0}summary{cursor:pointer;min-height:44px}details.advanced>summary{display:flex;align-items:center;gap:10px;color:var(--rr-muted);font-size:13px}details.advanced>summary::after{content:'⌄';margin-left:auto}.advanced{border-top:1px solid var(--rr-line);padding-top:12px}.maintenance{margin-top:40px}textarea{font-family:monospace;min-height:100px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}.map{position:relative;margin:12px auto;max-width:650px}.map img{display:block;width:100%}.map canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}.busy{height:3px;background:var(--rr-primary);animation:pulse 1s infinite alternate}@keyframes pulse{to{opacity:.3}}@media(prefers-reduced-motion:reduce){.busy{animation:none}}
+      .manager-tabs{border-bottom:1px solid var(--rr-line);padding-bottom:16px;margin-bottom:24px}.manager-tabs .selected{background:color-mix(in srgb,var(--rr-primary) 10%,transparent)}.backup-layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:20px}.backup-create{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.backup-create .field{flex:1;min-width:180px}.backup-create small{flex-basis:100%}.backup-item{display:flex;width:100%;text-align:left;align-items:flex-start;border:1px solid var(--rr-line);border-radius:12px;margin:8px 0;padding:16px;color:var(--primary-text-color);background:var(--rr-card)}.backup-item.selected{border-color:var(--rr-primary);background:color-mix(in srgb,var(--rr-primary) 8%,var(--rr-card))}.backup-item>.icon{color:var(--rr-primary)}.backup-item small{margin-top:4px}.backup-list{max-height:700px;overflow:auto}.backup-id{overflow-wrap:anywhere;margin:12px 0}.restore-review .footer{position:static;flex-wrap:wrap}.backup-screen h2,.backup-item strong{overflow-wrap:anywhere}.backup-screen h3{margin-top:20px}
       .editor-toolbar{justify-content:space-between}
       button.icon-button{width:44px;height:44px;padding:10px}button.icon-button>span{display:none}
       .area-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0}.area-choices .area{flex-direction:column;border:1px solid var(--rr-line);border-radius:12px;padding:16px 8px;color:var(--rr-muted)}.area-choices .selected{color:var(--rr-primary);border-color:var(--rr-primary);background:color-mix(in srgb,var(--rr-primary) 8%,transparent)}.room-order{border-bottom:1px solid var(--rr-line);padding:4px 0}.room-move>span{display:none}.schedule-review{display:flex;align-items:center;gap:12px}.schedule-review>.icon{color:var(--rr-primary)}
+      @media(max-width:800px){.backup-layout{grid-template-columns:1fr}.backup-list{max-height:300px}}
       @media(max-width:600px){.editor{padding:12px}.configured-map a{min-height:44px;display:flex;align-items:center}header{padding:0 16px}main{padding:16px 16px 32px}.header-chip{display:none}.toolbar{gap:4px}.toolbar .field{min-width:0;flex:1}.section-heading{align-items:flex-start;gap:12px;flex-wrap:wrap}h1{font-size:24px}.routine-grid{grid-template-columns:1fr}.box{padding:16px}.stages button{font-size:12px;gap:6px;padding:10px 4px}.stages .icon{width:20px;height:20px}.step{padding:16px}.step-accordion>summary{padding:14px 12px;gap:8px}.zone-row{grid-template-columns:repeat(2,minmax(0,1fr))}.footer{padding:12px 4px;gap:4px}.footer button{padding:10px 12px}.settings{gap:4px 10px}.review-step{gap:10px}.notice{padding:14px}.search{max-width:none}}
     `,
     });
@@ -1640,12 +2095,17 @@ export class RoborockRoutinesPanel extends HTMLElement {
                 return;
               }
               this.device = v;
-              this.work(() => this.load());
+              this.model = this.backupLibrary = this.backupPreview = null;
+              this.draft = this.readonly = null;
+              this.backupSelected = "";
+              this.backupNotice = "";
+              this.restoreUncertain = false;
+              this.work(() => this.refreshDevice());
             },
           ),
         ),
         this.action("Refresh", "refresh", () => {
-          if (this.discard()) this.work(() => this.load());
+          if (this.discard()) this.work(() => this.refreshDevice());
         }),
       ]),
     );
@@ -1671,6 +2131,43 @@ export class RoborockRoutinesPanel extends HTMLElement {
           "error",
         ),
       );
+    if (this.devices.length || this.model)
+      root.append(
+        this.el(
+          "nav",
+          {
+            class: "manager-tabs row",
+            "aria-label": "Routine manager sections",
+          },
+          [
+            this.action(
+              "Routines",
+              "routines",
+              () => {
+                if (this.busy || !this.discard()) return;
+                this.view = "routines";
+                this.backupPreview = null;
+                if (!this.model && this.device) this.work(() => this.load());
+                else this.render();
+              },
+              false,
+              this.view === "routines" ? "outlined selected" : "",
+            ),
+            this.action(
+              "Backups",
+              "backup",
+              () => this.openBackups(),
+              false,
+              this.view === "backups" ? "outlined selected" : "",
+            ),
+          ],
+        ),
+      );
+    if (this.view === "backups") {
+      root.append(this.backupScreen());
+      this.shadowRoot.replaceChildren(style, header, root);
+      return;
+    }
     if (!this.model) {
       root.append(
         this.notice(
@@ -1699,7 +2196,7 @@ export class RoborockRoutinesPanel extends HTMLElement {
     if (this.pendingJobs().length)
       root.append(
         this.notice(
-          `${this.count(this.pendingJobs().length, "recovery job")} needs attention. Review Advanced maintenance & recovery jobs before applying another change.`,
+          `${this.count(this.pendingJobs().length, "recovery job")} needs attention. Review Backups recovery jobs or Advanced maintenance before applying another change.`,
           "error",
         ),
       );

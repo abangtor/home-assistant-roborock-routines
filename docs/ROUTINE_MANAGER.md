@@ -1,4 +1,4 @@
-# Routine manager (0.6)
+# Routine manager (0.7)
 
 ## Open the interface
 
@@ -7,6 +7,10 @@ Administrators get a **Roborock Routines** sidebar panel automatically. There is
 no dashboard card/resource to configure. The companion still attaches to the
 existing official Roborock account/device, without another login or connection.
 Headless installations retain the service actions.
+
+Use the **Routines / Backups** navigation to switch between editing and the local
+snapshot library. [Local backup/restore and service examples](BACKUPS.md) describes
+named snapshots, subset selection, guarded previews and recovery-job review.
 
 The sidebar panel is for editing routines. The integration's **Configure** button
 is separate: it opens the native **General settings / Vacuum maps** Options menu.
@@ -239,6 +243,6 @@ for task registration, geometry provenance and verified CRUD.
 The existing 0.3.3 map/routine recovery was live-tested previously. New 0.4/0.5/0.6 CRUD,
 frontend, task reuse/deduplication, storage migration, and reconciliation are tested
 with real HA/library classes and mocked robot/cloud boundaries plus a real
-Chromium desktop/mobile panel smoke test. **No 0.4/0.5/0.6 code was deployed or live
+Chromium desktop/mobile panel smoke test. **No 0.4/0.5/0.6/0.7 code was deployed or live
 create/edit/delete/reconcile operation performed as part of implementation.**
 Installation and controlled real-device validation require separate authorization.

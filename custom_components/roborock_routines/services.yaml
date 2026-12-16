@@ -81,6 +81,9 @@ report_routine_validity:
         boolean: null
 backup_routines:
   fields:
+    name:
+      selector:
+        text: {}
     device_id: &id001
       required: true
       selector:
@@ -99,6 +102,9 @@ get_routine_backups:
         text: {}
 restore_routines:
   fields:
+    expected_revision:
+      selector:
+        text: {}
     device_id: *id001
     backup_id:
       required: true
@@ -228,3 +234,15 @@ set_routine_icon:
             - rooms
             - zones
             - calendar
+
+acknowledge_restore_job:
+  fields:
+    device_id: *id001
+    job_id:
+      required: true
+      selector:
+        text: {}
+    confirm:
+      default: false
+      selector:
+        boolean: {}

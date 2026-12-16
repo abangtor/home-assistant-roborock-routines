@@ -476,3 +476,158 @@ async def test_backup_rejects_stale_zone_override_before_replacing_geometry(hass
     store.async_save.assert_not_called()
     props.command.send.assert_not_called()
     request.assert_not_called()
+
+
+async def test_named_backup_is_local_and_old_snapshots_still_list(hass, restore_setup):
+    entry, props, state, _, request = restore_setup
+    entry.options = {}
+    result = await call(hass, "backup_routines", name="  Before holiday  ")
+    assert result["backup"]["name"] == "Before holiday"
+    assert result["backup"]["version"] == 1
+    listed = await call(hass, "get_routine_backups")
+    old = next(b for b in listed["backups"] if b["backup_id"] == "saved")
+    assert old["name"] == "" and old["routine_ids"] == [123]
+    assert old["routine_count"] == 1
+    request.assert_not_called()
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+
+
+def token(state):
+    from custom_components.roborock_routines.revision import management_revision
+
+    return management_revision(state["current"], 0, {7: "Kitchen"})
+
+
+async def test_guarded_restore_preview_includes_revision_and_never_writes(hass, restore_setup):
+    _, props, state, _, request = restore_setup
+    result = await call(hass, expected_revision=token(state))
+    assert result["current_revision"] == token(state)
+    assert result["plan"]["ready"]
+    assert result["cloud_modified"] is False
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+    request.assert_not_called()
+
+
+async def test_stale_guarded_restore_blocks_before_any_snapshot_or_write(hass, restore_setup):
+    _, props, state, _, request = restore_setup
+    revision = token(state)
+    state["current"][0]["name"] = "Changed in app"
+    with pytest.raises(ServiceValidationError, match="changed"):
+        await call(hass, expected_revision=revision, dry_run=False, confirm=True)
+    assert len(state["archive"]["backups"]) == 1
+    assert state["archive"]["jobs"] == {}
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+    request.assert_not_called()
+
+
+async def test_guarded_restore_records_named_safety_snapshot(hass, restore_setup):
+    _, _, state, _, _ = restore_setup
+    result = await call(hass, expected_revision=token(state), dry_run=False, confirm=True)
+    assert result["workflow_verified"]
+    safety = state["archive"]["backups"][result["job"]["recovery_backup_id"]]
+    assert safety["kind"] == "pre_restore"
+    assert safety["name"] == "Before routine restore"
+
+
+async def test_guarded_pending_job_needs_confirmed_local_review(hass, restore_setup):
+    _, props, state, _, request = restore_setup
+    state["archive"]["jobs"]["failed"] = {
+        "job_id": "failed",
+        "status": "partial_or_unknown_do_not_retry_blindly",
+        "pending_operation": {"task": "saved"},
+    }
+    result = await call(hass, expected_revision=token(state))
+    assert not result["plan"]["ready"]
+    blocked = await call(hass, expected_revision=token(state), dry_run=False, confirm=True)
+    assert blocked["status"] == "blocked_before_writes"
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+    request.assert_not_called()
+    with pytest.raises(ServiceValidationError, match="Confirm review"):
+        await call(hass, "acknowledge_restore_job", job_id="failed")
+    ack = await call(hass, "acknowledge_restore_job", job_id="failed", confirm=True)
+    assert ack["job"]["previous_status"] == "partial_or_unknown_do_not_retry_blindly"
+    assert ack["job"]["pending_operation"] == {"task": "saved"}
+    assert ack["cloud_modified"] is False
+    ready = await call(hass, expected_revision=token(state))
+    assert ready["plan"]["ready"]
+
+
+async def test_restore_review_rejects_verified_or_missing_jobs(hass, restore_setup):
+    _, _, state, _, _ = restore_setup
+    state["archive"]["jobs"]["done"] = {"status": "workflow_restore_verified"}
+    for job_id in ("done", "missing"):
+        with pytest.raises(ServiceValidationError):
+            await call(hass, "acknowledge_restore_job", job_id=job_id, confirm=True)
+
+
+async def test_restore_review_available_when_source_unloaded(hass, restore_setup, source):
+    from homeassistant.config_entries import ConfigEntryState
+
+    _, props, state, _, request = restore_setup
+    state["archive"]["jobs"]["failed"] = {"status": "in_progress", "job_id": "failed"}
+    source.state = ConfigEntryState.NOT_LOADED
+    result = await call(hass, "acknowledge_restore_job", job_id="failed", confirm=True)
+    assert result["job"]["status"] == "reviewed_by_admin"
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+    request.assert_not_called()
+
+
+async def test_new_backup_and_restore_actions_are_admin_only(hass, restore_setup):
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+
+    hass.auth = SimpleNamespace(
+        async_get_user=AsyncMock(return_value=SimpleNamespace(is_admin=False))
+    )
+    for service, extra in [
+        ("backup_routines", {}),
+        ("get_routine_backups", {}),
+        ("restore_routines", {"backup_id": "saved"}),
+        ("acknowledge_restore_job", {"job_id": "failed", "confirm": True}),
+    ]:
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(
+                "roborock_routines",
+                service,
+                {"device_id": "device-1", **extra},
+                blocking=True,
+                return_response=True,
+                context=Context(user_id="ordinary"),
+            )
+
+
+async def test_failed_review_save_does_not_mutate_loaded_archive(hass, restore_setup):
+    _, _, state, store, _ = restore_setup
+    state["archive"]["jobs"]["failed"] = {"status": "in_progress", "job_id": "failed"}
+    store.async_load.side_effect = None
+    store.async_load.return_value = state["archive"]
+    store.async_save.side_effect = OSError("disk full")
+    with pytest.raises(HomeAssistantError, match="storage failed"):
+        await call(hass, "acknowledge_restore_job", job_id="failed", confirm=True)
+    assert state["archive"]["jobs"]["failed"]["status"] == "in_progress"
+
+
+async def test_real_local_store_persists_named_backups_and_reviews(hass, restore_setup):
+    from homeassistant.helpers.storage import Store
+
+    entry, props, _, _, request = restore_setup
+    key = f"roborock_routines.{entry.entry_id}.duid-1.routine_backups"
+    disk = Store(hass, 1, key, private=True, atomic_writes=True)
+    await disk.async_save(
+        {
+            "backups": {"saved": snapshot()},
+            "jobs": {"failed": {"job_id": "failed", "status": "in_progress"}},
+        }
+    )
+    with patch("custom_components.roborock_routines.restore_services._store", return_value=disk):
+        created = await call(hass, "backup_routines", name="On-disk snapshot")
+        backup_id = created["backup"]["backup_id"]
+        listed = await call(hass, "get_routine_backups")
+        assert any(item["backup_id"] == backup_id for item in listed["backups"])
+        await call(hass, "acknowledge_restore_job", job_id="failed", confirm=True)
+    reopened = await Store(hass, 1, key, private=True, atomic_writes=True).async_load()
+    assert reopened["backups"][backup_id]["name"] == "On-disk snapshot"
+    assert reopened["backups"][backup_id]["routines"] == created["backup"]["routines"]
+    assert reopened["jobs"]["failed"]["status"] == "reviewed_by_admin"
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+    request.assert_not_called()

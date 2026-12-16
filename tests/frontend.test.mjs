@@ -495,3 +495,242 @@ test("form controls have stable accessible labels independent of selected option
     "Icon",
   );
 });
+
+function backupHarness(handler) {
+  const library = {
+    backups: [
+      {
+        backup_id: "saved",
+        name: "Before changes",
+        created_at: "2026-12-16T10:00:00Z",
+        routine_ids: [7, 8],
+        routine_names: ["Kitchen", "Full"],
+        routine_count: 2,
+        map_flag: 0,
+      },
+    ],
+    jobs: {},
+  };
+  const result = harness(async (msg) => {
+    if (handler) {
+      const value = await handler(msg, library);
+      if (value !== undefined) return value;
+    }
+    if (msg.action === "backups") return structuredClone(library);
+    if (msg.action === "restore")
+      return {
+        dry_run: true,
+        current_revision: "rev",
+        plan: {
+          ready: true,
+          routines: [{ name: "Kitchen", tasks: [] }],
+          blockers: [],
+        },
+      };
+    if (msg.action === "backup") return { backup: { backup_id: "saved" } };
+    return {};
+  });
+  return { ...result, library };
+}
+
+test("Backups opens local library without cleaning/cloud mutations", async () => {
+  const { p, calls } = backupHarness();
+  await p.openBackups();
+  assert.equal(p.view, "backups");
+  assert.match(
+    p.shadowRoot.querySelector("main").textContent,
+    /Before changes/,
+  );
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ["backups"],
+  );
+  p.selectBackup(p.backupLibrary.backups[0]);
+  assert.deepEqual(p.restoreRoutineIds, [7, 8]);
+});
+
+test("named backup is allowed in read-only mode and never sends a restore", async () => {
+  const { p, calls } = backupHarness();
+  p.model.writes_enabled = false;
+  p.backupName = " Before changes ";
+  await p.openBackups();
+  await p.backupNow();
+  const call = calls.find((c) => c.action === "backup");
+  assert.deepEqual(call.data, { device_id: "device", name: "Before changes" });
+  assert.match(p.backupNotice, /saved locally/);
+  assert.equal(
+    calls.some((c) => c.action === "restore"),
+    false,
+  );
+});
+
+test("restore preview captures subset and revision, never writes and cancelled confirmation is safe", async () => {
+  const { p, calls } = backupHarness();
+  await p.openBackups();
+  p.selectBackup(p.backupLibrary.backups[0]);
+  p.restoreRoutineIds = [7];
+  await p.previewRestore();
+  const call = calls.find((c) => c.action === "restore");
+  assert.equal(call.data.dry_run, true);
+  assert.equal(call.data.confirm, false);
+  assert.equal(call.data.clear_invalid_flags, false);
+  assert.deepEqual(call.data.routine_ids, [7]);
+  assert.equal(p.backupPreview.data.expected_revision, "rev");
+  window.confirm = () => false;
+  await p.commitRestore();
+  assert.equal(calls.filter((c) => c.action === "restore").length, 1);
+});
+
+test("blocked restore plan and read-only mode cannot apply", async () => {
+  const { p, calls } = backupHarness(async (msg) =>
+    msg.action === "restore"
+      ? {
+          current_revision: "rev",
+          plan: {
+            ready: false,
+            routines: [],
+            blockers: [{ reason: "Missing geometry" }],
+          },
+        }
+      : undefined,
+  );
+  await p.openBackups();
+  p.selectBackup(p.backupLibrary.backups[0]);
+  await p.previewRestore();
+  window.confirm = () => true;
+  await p.commitRestore();
+  assert.equal(calls.filter((c) => c.data.dry_run === false).length, 0);
+  assert.equal(
+    p.shadowRoot.querySelector('button[aria-label="Confirm restore"]').disabled,
+    true,
+  );
+  p.backupPreview.result.plan.ready = true;
+  p.model.writes_enabled = false;
+  await p.commitRestore();
+  assert.equal(calls.filter((c) => c.data.dry_run === false).length, 0);
+});
+
+test("lost restore response drops preview and cannot be replayed", async () => {
+  const { p, calls, library } = backupHarness(async (msg, archive) => {
+    if (msg.action === "restore" && msg.data.dry_run === false) {
+      archive.jobs.failed = {
+        job_id: "failed",
+        status: "partial_or_unknown_do_not_retry_blindly",
+      };
+      throw new Error("Lost restore answer");
+    }
+  });
+  await p.openBackups();
+  p.selectBackup(p.backupLibrary.backups[0]);
+  await p.previewRestore();
+  window.confirm = () => true;
+  await p.commitRestore();
+  assert.equal(p.backupPreview, null);
+  assert.equal(p.restoreUncertain, true);
+  await p.commitRestore();
+  assert.equal(
+    calls.filter((c) => c.action === "restore" && c.data.dry_run === false)
+      .length,
+    1,
+  );
+  await p.loadBackupList();
+  p.render();
+  assert.equal(p.restorePending().length, 1);
+  assert.equal(p.pendingJobs().length, 1);
+  assert.ok(library.jobs.failed);
+});
+
+test("mapping edits invalidate preview and invalid JSON never sends a restore", async () => {
+  const { p, calls } = backupHarness();
+  await p.openBackups();
+  p.selectBackup(p.backupLibrary.backups[0]);
+  p.roomMappingText = "[]";
+  await p.previewRestore();
+  assert.match(p.error, /JSON objects/);
+  assert.equal(
+    calls.some((c) => c.action === "restore"),
+    false,
+  );
+});
+
+test("local backup list stays readable without live routine data", async () => {
+  const { p, calls } = backupHarness();
+  p.model = null;
+  await p.openBackups();
+  assert.match(
+    p.shadowRoot.querySelector("main").textContent,
+    /Before changes/,
+  );
+  assert.equal(
+    p.shadowRoot.querySelector('button[aria-label="Back up now"]').disabled,
+    true,
+  );
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ["backups"],
+  );
+});
+
+test("restore acknowledgement is explicit, local and never resumes a restore", async () => {
+  const { p, calls } = backupHarness(async (msg, archive) => {
+    if (msg.action === "acknowledge_restore") {
+      archive.jobs.failed = { job_id: "failed", status: "reviewed_by_admin" };
+      return {};
+    }
+  });
+  await p.openBackups();
+  p.backupLibrary.jobs.failed = { job_id: "failed", status: "in_progress" };
+  window.confirm = () => false;
+  await p.acknowledgeRestore(p.backupLibrary.jobs.failed);
+  assert.equal(
+    calls.some((c) => c.action === "acknowledge_restore"),
+    false,
+  );
+  window.confirm = () => true;
+  await p.acknowledgeRestore({ job_id: "failed" });
+  assert.equal(
+    calls.find((c) => c.action === "acknowledge_restore").data.confirm,
+    true,
+  );
+  assert.equal(
+    calls.some((c) => c.action === "restore"),
+    false,
+  );
+});
+
+test("refreshing Backups retains local history when live device data is offline", async () => {
+  const { p, calls } = backupHarness(async (msg) => {
+    if (msg.action === "list") throw new Error("Roborock offline");
+  });
+  p.view = "backups";
+  p.model = null;
+  await p.refreshDevice();
+  assert.ok(p.backupLibrary.backups.length);
+  assert.equal(p.model, null);
+  assert.match(p.error, /Local backups remain readable/);
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ["backups", "list"],
+  );
+});
+
+test("returning from offline backup view reloads the live routine list", async () => {
+  const { p, calls } = backupHarness(async (msg) =>
+    msg.action === "list"
+      ? {
+          revision: "reconnected",
+          routines: [],
+          rooms: {},
+          jobs: {},
+          writes_enabled: true,
+        }
+      : undefined,
+  );
+  p.model = null;
+  await p.openBackups();
+  p.shadowRoot.querySelector('button[aria-label="Routines"]').click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(p.view, "routines");
+  assert.equal(p.model.revision, "reconnected");
+  assert.equal(calls.filter((c) => c.action === "list").length, 1);
+});

@@ -123,6 +123,10 @@
         "zone_ranges": {
           "name": "Original zone rectangles",
           "description": "Object keyed routine_id:action_id:data_index:zone_index. Each value is the original [x1,y1,x2,y2] rectangle in map millimetres. No guessing."
+        },
+        "name": {
+          "name": "Backup name",
+          "description": "Optional local label (up to 120 characters). Existing backups remain compatible."
         }
       }
     },
@@ -175,6 +179,10 @@
         "clear_invalid_flags": {
           "name": "Clear reported flags after verification",
           "description": "Default false. Optionally submit an empty validity report after workflow read-back verifies. Does not enable disabled routines/schedules."
+        },
+        "expected_revision": {
+          "name": "Expected revision",
+          "description": "Optional fresh revision from management data or a restore preview. Required by the panel to reject stale previews and unresolved recovery jobs; legacy automation calls may omit it."
         }
       }
     },
@@ -299,6 +307,21 @@
         "icon": {
           "name": "Icon",
           "description": "auto, routines, whole_house, rooms, zones or calendar."
+        }
+      }
+    },
+    "acknowledge_restore_job": {
+      "name": "Acknowledge restore job",
+      "description": "Admin review of an unresolved local restore checkpoint. Does not retry, undo, or execute a cleaning or cloud operation. Inspect the job and current robot/cloud state first.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum"
+        },
+        "job_id": {
+          "name": "Restore job ID"
+        },
+        "confirm": {
+          "name": "Confirm review"
         }
       }
     }

@@ -26,6 +26,7 @@ from .api import (
 from .const import CONF_ALLOW_WRITES, DOMAIN
 from .context import resolve_device
 from .restore import _rectangle, apply_task_response, build_plan, encoded_workflow, workflows_match
+from .revision import management_revision
 from .zone_store import known_ranges, remember_ranges
 
 
@@ -126,9 +127,10 @@ def _store(hass, entry, vacuum):
     return coordinator.restore_stores[vacuum.duid]
 
 
-def _snapshot(routines, duid, flag, rooms, zone_ranges):
+def _snapshot(routines, duid, flag, rooms, zone_ranges, name=None):
     return {
         "version": 1,
+        **({"name": name.strip()} if name and name.strip() else {}),
         "backup_id": uuid4().hex,
         "created_at": datetime.now(UTC).isoformat(),
         "duid": duid,
@@ -144,13 +146,36 @@ def async_setup_restore_services(hass):
         entry, source, vacuum = resolve_device(
             hass,
             call.data["device_id"],
-            allow_source_unloaded=call.service == "get_routine_backups",
+            allow_source_unloaded=call.service
+            in ("get_routine_backups", "acknowledge_restore_job"),
         )
         coordinator = entry.runtime_data
         store = _store(hass, entry, vacuum)
         try:
             async with coordinator.mutation_lock:
-                archive = await store.async_load() or {"backups": {}, "jobs": {}}
+                archive = deepcopy(await store.async_load() or {"backups": {}, "jobs": {}})
+                if call.service == "acknowledge_restore_job":
+                    if not call.data["confirm"]:
+                        raise RoutineDataError(
+                            "Confirm review of the restore job; this does not retry or undo writes"
+                        )
+                    job = archive["jobs"].get(call.data["job_id"])
+                    if job is None:
+                        raise RoutineDataError("Unknown restore job")
+                    if job.get("status") not in (
+                        "in_progress",
+                        "partial_or_unknown_do_not_retry_blindly",
+                    ):
+                        raise RoutineDataError("Only unresolved restore jobs can be acknowledged")
+                    job["previous_status"] = job["status"]
+                    job["status"] = "reviewed_by_admin"
+                    job["reviewed_at"] = datetime.now(UTC).isoformat()
+                    await store.async_save(archive)
+                    return {
+                        "job": deepcopy(job),
+                        "cloud_modified": False,
+                        "robot_tasks_modified": False,
+                    }
                 if call.service == "get_routine_backups":
                     backup_id = call.data.get("backup_id")
                     if backup_id:
@@ -162,6 +187,10 @@ def async_setup_restore_services(hass):
                             {
                                 "backup_id": k,
                                 "created_at": v["created_at"],
+                                "name": v.get("name", ""),
+                                "kind": v.get("kind", "snapshot"),
+                                "routine_count": len(v["routines"]),
+                                "routine_ids": [r["id"] for r in v["routines"]],
                                 "routine_names": [r["name"] for r in v["routines"]],
                                 "map_flag": v["map_flag"],
                             }
@@ -192,7 +221,9 @@ def async_setup_restore_services(hass):
                             )
                     ranges.update(call.data["zone_ranges"])
                     await remember_ranges(hass, entry, vacuum, current, flag, ranges)
-                    snapshot = _snapshot(current, vacuum.duid, flag, rooms, ranges)
+                    snapshot = _snapshot(
+                        current, vacuum.duid, flag, rooms, ranges, call.data.get("name")
+                    )
                     archive["backups"][snapshot["backup_id"]] = snapshot
                     await store.async_save(archive)
                     return {
@@ -205,6 +236,12 @@ def async_setup_restore_services(hass):
                 saved = deepcopy(archive["backups"].get(call.data["backup_id"]))
                 if saved is None:
                     raise RoutineDataError("Unknown backup ID")
+                token = management_revision(current, flag, rooms)
+                guarded = "expected_revision" in call.data
+                if guarded and call.data["expected_revision"] != token:
+                    raise RoutineDataError(
+                        "Routines or map/rooms changed; refresh and generate a new restore preview"
+                    )
                 selected = call.data.get("routine_ids")
                 if selected is not None:
                     if not selected or len(set(selected)) != len(selected):
@@ -221,6 +258,42 @@ def async_setup_restore_services(hass):
                     call.data["room_mapping"],
                     call.data["zone_ranges"],
                 )
+                if guarded:
+                    # New interactive callers opt into stale-preview/job guards.
+                    # Existing map-recovery automation calls retain their contract.
+                    unresolved = [
+                        key
+                        for key, job in archive["jobs"].items()
+                        if job.get("status")
+                        in ("in_progress", "partial_or_unknown_do_not_retry_blindly")
+                    ]
+                    journal = (
+                        await Store(
+                            hass,
+                            1,
+                            f"{DOMAIN}.{entry.entry_id}.{vacuum.duid}.management",
+                            private=True,
+                            atomic_writes=True,
+                        ).async_load()
+                        or {}
+                    )
+                    pending_management = [
+                        key
+                        for key, job in journal.get("jobs", {}).items()
+                        if job.get("status") in ("in_progress", "partial_or_unknown_do_not_retry")
+                    ]
+                    if unresolved or pending_management:
+                        plan["ready"] = False
+                        plan["blockers"].append(
+                            {
+                                "reason": (
+                                    "Review and acknowledge unresolved recovery jobs "
+                                    "before restoring"
+                                ),
+                                "restore_jobs": unresolved,
+                                "management_jobs": pending_management,
+                            }
+                        )
                 # The app registers saved tasks through MQTT. Reuse Core's
                 # existing MQTT-only channel: no new connection or monkey patch,
                 # and no local attempt that can time out after a successful write.
@@ -244,6 +317,7 @@ def async_setup_restore_services(hass):
                 if call.data["dry_run"]:
                     return {
                         "dry_run": True,
+                        "current_revision": token,
                         "plan": plan,
                         "cloud_modified": False,
                         "robot_tasks_modified": False,
@@ -256,7 +330,10 @@ def async_setup_restore_services(hass):
                         "robot_tasks_modified": False,
                         "status": "blocked_before_writes",
                     }
-                recovery = _snapshot(current, vacuum.duid, flag, rooms, {})
+                recovery = _snapshot(
+                    current, vacuum.duid, flag, rooms, {}, "Before routine restore"
+                )
+                recovery["kind"] = "pre_restore"
                 archive["backups"][recovery["backup_id"]] = recovery
                 job_id = uuid4().hex
                 job = {
@@ -455,9 +532,17 @@ def async_setup_restore_services(hass):
 
     base = {vol.Required("device_id"): cv.string}
     for name, fields in {
-        "backup_routines": {vol.Optional("zone_ranges", default=dict): dict},
+        "backup_routines": {
+            vol.Optional("zone_ranges", default=dict): dict,
+            vol.Optional("name"): vol.All(cv.string, vol.Length(max=120)),
+        },
+        "acknowledge_restore_job": {
+            vol.Required("job_id"): cv.string,
+            vol.Optional("confirm", default=False): cv.boolean,
+        },
         "get_routine_backups": {vol.Optional("backup_id"): cv.string},
         "restore_routines": {
+            vol.Optional("expected_revision"): cv.string,
             vol.Required("backup_id"): cv.string,
             vol.Optional("routine_ids"): [_routine_id],
             vol.Optional("room_mapping", default=dict): dict,
