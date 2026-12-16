@@ -963,6 +963,35 @@ export class RoborockRoutinesPanel extends HTMLElement {
     this.backupNotice = "";
     this.render();
   }
+  backupProtected(backupId) {
+    return Object.values(this.backupLibrary?.jobs || {}).some(
+      (job) =>
+        [job.source_backup_id, job.recovery_backup_id].includes(backupId) &&
+        !["workflow_restore_verified", "reviewed_by_admin"].includes(
+          job.status,
+        ),
+    );
+  }
+  async deleteBackup(backup) {
+    if (this.busy || this.backupProtected(backup.backup_id)) return;
+    if (
+      !window.confirm(
+        `Permanently delete the local backup “${backup.name || backup.backup_id}”? Its snapshot cannot be recovered here. Recovery-job history is kept. This does not delete Roborock routines or change the map.`,
+      )
+    )
+      return;
+    this.backupPreview = null;
+    await this.work(async () => {
+      await this.api("delete_backup", {
+        device_id: this.device,
+        backup_id: backup.backup_id,
+        confirm: true,
+      });
+      await this.loadBackupList();
+      this.backupNotice =
+        "Local backup deleted. Roborock routines, map and job history are unchanged.";
+    });
+  }
   async backupNow() {
     await this.work(async () => {
       const result = await this.api("backup", {
@@ -1193,7 +1222,23 @@ export class RoborockRoutinesPanel extends HTMLElement {
     );
     if (selected) {
       const card = this.el("section", { class: "box" }, [
-        this.el("h2", { text: selected.name || "Routine snapshot" }),
+        this.el("div", { class: "section-heading" }, [
+          this.el("h2", { text: selected.name || "Routine snapshot" }),
+          this.action(
+            "Delete backup",
+            "delete",
+            () => this.deleteBackup(selected),
+            this.backupProtected(selected.backup_id),
+            "destructive outlined",
+          ),
+        ]),
+        ...(this.backupProtected(selected.backup_id)
+          ? [
+              this.notice(
+                "This snapshot is protected by an unresolved restore job. Review and acknowledge that job below before deleting its backup.",
+              ),
+            ]
+          : []),
         this.el("small", {
           class: "backup-id",
           text: `Backup ID: ${selected.backup_id}`,
@@ -1339,7 +1384,7 @@ export class RoborockRoutinesPanel extends HTMLElement {
       jobs.open = true;
       wrap.append(
         this.notice(
-          "Unresolved restore jobs require inspection and explicit acknowledgement before another interactive restore.",
+          "These are saved restore checkpoints, not necessarily running operations. Later successful restores do not automatically clear older failures. Expand each entry below, inspect it and choose Acknowledge after reviewing restore. Acknowledgement changes only the review status; it does not retry or undo a restore.",
           "error",
         ),
       );
@@ -1347,9 +1392,10 @@ export class RoborockRoutinesPanel extends HTMLElement {
     Object.values(library.jobs || {})
       .reverse()
       .forEach((job) => {
-        const detail = this.details(`${job.job_id}: ${job.status}`, [
-          this.el("pre", { text: JSON.stringify(job, null, 2) }),
-        ]);
+        const detail = this.details(
+          `${job.status === "in_progress" ? "Unfinished restore" : job.status === "partial_or_unknown_do_not_retry_blindly" ? "Failed restore · review needed" : "Restore record"} · ${(job.job_id || "unknown").slice(0, 8)}`,
+          [this.el("pre", { text: JSON.stringify(job, null, 2) })],
+        );
         if (
           ["in_progress", "partial_or_unknown_do_not_retry_blindly"].includes(
             job.status,

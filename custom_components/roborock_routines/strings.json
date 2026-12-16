@@ -324,6 +324,21 @@
           "name": "Confirm review"
         }
       }
+    },
+    "delete_routine_backup": {
+      "name": "Delete local routine backup",
+      "description": "Permanently delete one local snapshot after confirmation. Protects snapshots referenced by unresolved restore jobs. Keeps job history; sends no cloud or robot commands.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum"
+        },
+        "backup_id": {
+          "name": "Backup ID"
+        },
+        "confirm": {
+          "name": "Confirm permanent deletion"
+        }
+      }
     }
   },
   "options": {

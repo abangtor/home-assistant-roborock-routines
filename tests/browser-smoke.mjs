@@ -22,7 +22,7 @@ import '/panel.js';
 const routine={id:101,name:'Quick kitchen clean',enabled:true,extra:null,param:{triggers:[]},steps:[{action_id:1,kind:'zones',zones:[[1000,1000,2000,2000]],settings:{fan_power:102,water_box_mode:200,mop_mode:300,mop_template_id:300,repeat:1}}]};
 const model={map_entity_id:'image.mock',routine_icons:{},revision:'example-revision',rooms:{1:'Kitchen',2:'Hall'},routines:[routine,{...routine,id:102,name:'Full house',steps:[routine.steps[0],{kind:'whole_house',settings:{fan_power:102,water_box_mode:200,mop_mode:300,repeat:1}}]},{...routine,id:103,name:'Evening rooms',enabled:false,steps:[{kind:'rooms',rooms:[1,2],settings:{fan_power:102,repeat:1}}]}],mode_options:{fan_power:{101:'quiet',102:'balanced',104:'max'},water_box_mode:{200:'off',201:'low',202:'medium'},mop_mode:{300:'standard',301:'deep'}},writes_enabled:true,jobs:{}};
 const library={backups:[{backup_id:'saved-local',name:'Before changes',created_at:'2026-12-16T10:00:00Z',routine_ids:[101,102,103],routine_names:['Quick kitchen clean','Full house','Evening rooms'],routine_count:3,map_flag:0}],jobs:{}};
-window.calls=[];const p=document.createElement('roborock-routines-panel');p.started=true;p.device='mock-device';p.devices=[{device_id:'mock-device',name:'Test robot'}];p._hass={states:{'image.mock':{attributes:{entity_picture:'/api/map',friendly_name:'Calibrated map',calibration_points:[{map:{x:0,y:0},vacuum:{x:1000,y:1000}},{map:{x:400,y:0},vacuum:{x:5000,y:1000}},{map:{x:0,y:300},vacuum:{x:1000,y:4000}}]}}},config:{time_zone:'UTC'},callWS:async m=>{window.calls.push(m);if(m.action==='list')return model;if(m.action==='backups')return structuredClone(library);if(m.action==='backup'){library.backups.push({backup_id:'new-local',name:m.data.name,created_at:'2026-12-16T12:00:00Z',routine_ids:[101,102,103],routine_names:['Quick kitchen clean','Full house','Evening rooms'],routine_count:3,map_flag:0});return{backup:{backup_id:'new-local'}};}if(m.action==='restore'){if(m.data.dry_run===false)throw new Error('No real restores in smoke tests');return{dry_run:true,current_revision:model.revision,plan:{ready:true,blockers:[],routines:model.routines.filter(r=>m.data.routine_ids.includes(r.id)).map(r=>({name:r.name,tasks:[]}))}};}if(m.action==='set_icon'){if(m.data.icon==='auto')delete model.routine_icons[m.data.routine_id];else model.routine_icons[m.data.routine_id]=m.data.icon;return{routine_icons:{...model.routine_icons},local_only:true};}return{dry_run:true,plan:{name:m.data.name,expected_enabled:true,tasks:[],reused_tasks:[{tid:'existing',action_id:1}]}};}};p.model=model;document.body.append(p);window.panel=p;
+window.calls=[];const p=document.createElement('roborock-routines-panel');p.started=true;p.device='mock-device';p.devices=[{device_id:'mock-device',name:'Test robot'}];p._hass={states:{'image.mock':{attributes:{entity_picture:'/api/map',friendly_name:'Calibrated map',calibration_points:[{map:{x:0,y:0},vacuum:{x:1000,y:1000}},{map:{x:400,y:0},vacuum:{x:5000,y:1000}},{map:{x:0,y:300},vacuum:{x:1000,y:4000}}]}}},config:{time_zone:'UTC'},callWS:async m=>{window.calls.push(m);if(m.action==='list')return model;if(m.action==='backups')return structuredClone(library);if(m.action==='backup'){library.backups.push({backup_id:'new-local',name:m.data.name,created_at:'2026-12-16T12:00:00Z',routine_ids:[101,102,103],routine_names:['Quick kitchen clean','Full house','Evening rooms'],routine_count:3,map_flag:0});return{backup:{backup_id:'new-local'}};}if(m.action==='delete_backup'){library.backups=library.backups.filter(b=>b.backup_id!==m.data.backup_id);return{deleted_backup_id:m.data.backup_id};}if(m.action==='restore'){if(m.data.dry_run===false)throw new Error('No real restores in smoke tests');return{dry_run:true,current_revision:model.revision,plan:{ready:true,blockers:[],routines:model.routines.filter(r=>m.data.routine_ids.includes(r.id)).map(r=>({name:r.name,tasks:[]}))}};}if(m.action==='set_icon'){if(m.data.icon==='auto')delete model.routine_icons[m.data.routine_id];else model.routine_icons[m.data.routine_id]=m.data.icon;return{routine_icons:{...model.routine_icons},local_only:true};}return{dry_run:true,plan:{name:m.data.name,expected_enabled:true,tasks:[],reused_tasks:[{tid:'existing',action_id:1}]}};}};p.model=model;document.body.append(p);window.panel=p;
 </script></body></html>`;
 const svg =
   '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#f3f8f8"/><path d="M20 20H380V280H20ZM200 20V180H380M20 180H200" fill="none" stroke="#546e7a" stroke-width="8"/><text x="70" y="100" font-size="18">Kitchen</text><text x="250" y="100" font-size="18">Hall</text></svg>';
@@ -341,6 +341,37 @@ try {
         (c) => c.action === "restore" && c.data.dry_run === true,
       ),
     ),
+  );
+  page.once("dialog", (d) => d.dismiss());
+  await page
+    .getByRole("button", { name: "Delete backup", exact: true })
+    .click();
+  assert.ok(
+    await page.evaluate(() =>
+      window.panel.backupLibrary.backups.some(
+        (b) => b.backup_id === "new-local",
+      ),
+    ),
+  );
+  page.once("dialog", (d) => d.accept());
+  await page
+    .getByRole("button", { name: "Delete backup", exact: true })
+    .click();
+  await page.getByText("Local backup deleted.", { exact: false }).waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.panel.backupLibrary.backups.some(
+        (b) => b.backup_id === "new-local",
+      ),
+    ),
+    false,
+  );
+  assert.equal(await page.evaluate(() => window.panel.backupPreview), null);
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.data.dry_run === false).length,
+    ),
+    0,
   );
   assert.deepEqual(errors, []);
   console.log(

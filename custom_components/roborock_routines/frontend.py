@@ -14,6 +14,7 @@ SERVICES = {
     "list": "get_management_data",
     "backups": "get_routine_backups",
     "backup": "backup_routines",
+    "delete_backup": "delete_routine_backup",
     "restore": "restore_routines",
     "acknowledge_restore": "acknowledge_restore_job",
     "set_icon": "set_routine_icon",
@@ -82,7 +83,7 @@ async def async_setup_panel(hass, entry):
             webcomponent_name="roborock-routines-panel",
             sidebar_title="Roborock Routines",
             sidebar_icon="roborock-routines:routines",
-            module_url="/roborock_routines/panel.js?v=0.7.0",
+            module_url="/roborock_routines/panel.js?v=0.7.1",
             require_admin=True,
         )
     data.setdefault("panel_entries", set()).add(entry.entry_id)

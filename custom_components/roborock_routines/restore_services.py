@@ -147,13 +147,38 @@ def async_setup_restore_services(hass):
             hass,
             call.data["device_id"],
             allow_source_unloaded=call.service
-            in ("get_routine_backups", "acknowledge_restore_job"),
+            in ("get_routine_backups", "acknowledge_restore_job", "delete_routine_backup"),
         )
         coordinator = entry.runtime_data
         store = _store(hass, entry, vacuum)
         try:
             async with coordinator.mutation_lock:
                 archive = deepcopy(await store.async_load() or {"backups": {}, "jobs": {}})
+                if call.service == "delete_routine_backup":
+                    if not call.data["confirm"]:
+                        raise RoutineDataError("Confirm permanent deletion of this local backup")
+                    backup_id = call.data["backup_id"]
+                    if backup_id not in archive["backups"]:
+                        raise RoutineDataError("Unknown backup ID")
+                    protected = [
+                        key
+                        for key, job in archive["jobs"].items()
+                        if backup_id in (job.get("source_backup_id"), job.get("recovery_backup_id"))
+                        and job.get("status")
+                        not in ("workflow_restore_verified", "reviewed_by_admin")
+                    ]
+                    if protected:
+                        raise RoutineDataError(
+                            "Backup is referenced by unresolved restore jobs; "
+                            "inspect and acknowledge those jobs first"
+                        )
+                    del archive["backups"][backup_id]
+                    await store.async_save(archive)
+                    return {
+                        "deleted_backup_id": backup_id,
+                        "cloud_modified": False,
+                        "robot_tasks_modified": False,
+                    }
                 if call.service == "acknowledge_restore_job":
                     if not call.data["confirm"]:
                         raise RoutineDataError(
@@ -535,6 +560,10 @@ def async_setup_restore_services(hass):
         "backup_routines": {
             vol.Optional("zone_ranges", default=dict): dict,
             vol.Optional("name"): vol.All(cv.string, vol.Length(max=120)),
+        },
+        "delete_routine_backup": {
+            vol.Required("backup_id"): cv.string,
+            vol.Optional("confirm", default=False): cv.boolean,
         },
         "acknowledge_restore_job": {
             vol.Required("job_id"): cv.string,

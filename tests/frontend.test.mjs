@@ -734,3 +734,76 @@ test("returning from offline backup view reloads the live routine list", async (
   assert.equal(p.model.revision, "reconnected");
   assert.equal(calls.filter((c) => c.action === "list").length, 1);
 });
+
+test("backup delete cancellation sends no mutation", async () => {
+  const { p, calls } = backupHarness();
+  await p.openBackups();
+  const backup = p.backupLibrary.backups[0];
+  p.selectBackup(backup);
+  window.confirm = () => false;
+  await p.deleteBackup(backup);
+  assert.equal(
+    calls.some((c) => c.action === "delete_backup"),
+    false,
+  );
+});
+
+test("confirmed backup deletion clears preview, refreshes library and doesn't restore", async () => {
+  const { p, calls } = backupHarness(async (msg, library) => {
+    if (msg.action === "delete_backup") {
+      library.backups = library.backups.filter(
+        (b) => b.backup_id !== msg.data.backup_id,
+      );
+      return { deleted_backup_id: msg.data.backup_id };
+    }
+  });
+  await p.openBackups();
+  const backup = p.backupLibrary.backups[0];
+  p.selectBackup(backup);
+  await p.previewRestore();
+  window.confirm = () => true;
+  await p.deleteBackup(backup);
+  assert.equal(p.backupPreview, null);
+  assert.equal(p.backupSelected, "");
+  assert.deepEqual(calls.find((c) => c.action === "delete_backup").data, {
+    device_id: "device",
+    backup_id: "saved",
+    confirm: true,
+  });
+  assert.equal(
+    calls.filter((c) => c.action === "restore" && c.data.dry_run === false)
+      .length,
+    0,
+  );
+  assert.equal(p.backupLibrary.backups.length, 0);
+});
+
+test("unresolved job protects its snapshots and explains review action", async () => {
+  const { p, calls } = backupHarness();
+  await p.openBackups();
+  const backup = p.backupLibrary.backups[0];
+  p.backupLibrary.jobs.failed = {
+    job_id: "failed",
+    status: "partial_or_unknown_do_not_retry_blindly",
+    source_backup_id: "saved",
+  };
+  p.selectBackup(backup);
+  window.confirm = () => true;
+  await p.deleteBackup(backup);
+  assert.equal(
+    calls.some((c) => c.action === "delete_backup"),
+    false,
+  );
+  assert.equal(
+    p.shadowRoot.querySelector('button[aria-label="Delete backup"]').disabled,
+    true,
+  );
+  assert.match(
+    p.shadowRoot.querySelector("main").textContent,
+    /not necessarily running/,
+  );
+  assert.match(
+    p.shadowRoot.querySelector("main").textContent,
+    /Acknowledge after reviewing restore/,
+  );
+});

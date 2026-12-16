@@ -129,6 +129,32 @@ data:
 The original failure/pending details are retained with `previous_status`; only the
 review status/timestamp changes. Verified or unknown job IDs cannot be acknowledged.
 
+## Delete a local backup (0.7.1)
+
+Select a snapshot and choose **Delete backup**, then confirm its permanent deletion.
+This deletes only that snapshot; it does not remove app routines, change the map,
+erase job history, or acknowledge failed jobs. There is no undo in this interface.
+
+Snapshots referenced as a source or safety backup by unresolved jobs are protected
+on both the server and UI. Inspect and explicitly acknowledge those jobs first.
+A later successful restore does not automatically review earlier failures. The
+warning describes saved checkpoints, not necessarily currently running operations.
+Do not rerun a restore just to clear the warning.
+
+Admin service call (also works with experimental cloud writes off and the official
+source unloaded, provided the companion remains loaded):
+
+```yaml
+action: roborock_routines.delete_routine_backup
+data:
+  device_id: YOUR_VACUUM_DEVICE_ID
+  backup_id: COPY_THE_BACKUP_ID_TO_DELETE
+  confirm: true
+```
+
+Confirmation defaults false. An unknown ID or an unresolved-job reference is
+rejected; all other snapshots and job records are preserved.
+
 ## Verification
 
 The original recovery path was live-tested on the owner's Q Revo in 0.3.3. The

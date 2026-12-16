@@ -631,3 +631,85 @@ async def test_real_local_store_persists_named_backups_and_reviews(hass, restore
     assert reopened["jobs"]["failed"]["status"] == "reviewed_by_admin"
     props._mqtt_rpc_channel.send_command.assert_not_called()
     request.assert_not_called()
+
+
+async def test_delete_backup_requires_confirmation_and_keeps_other_data(hass, restore_setup):
+    entry, props, state, _, request = restore_setup
+    entry.options = {}
+    state["archive"]["backups"]["keep"] = {**snapshot(), "backup_id": "keep"}
+    state["archive"]["jobs"]["done"] = {
+        "job_id": "done",
+        "status": "workflow_restore_verified",
+        "source_backup_id": "saved",
+    }
+    jobs = deepcopy(state["archive"]["jobs"])
+    with pytest.raises(ServiceValidationError, match="Confirm permanent"):
+        await call(hass, "delete_routine_backup", backup_id="saved")
+    assert "saved" in state["archive"]["backups"]
+    result = await call(hass, "delete_routine_backup", backup_id="saved", confirm=True)
+    assert result["deleted_backup_id"] == "saved"
+    assert result["cloud_modified"] is False
+    assert set(state["archive"]["backups"]) == {"keep"}
+    assert state["archive"]["jobs"] == jobs
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["source_backup_id", "recovery_backup_id"])
+@pytest.mark.parametrize(
+    "status", ["in_progress", "partial_or_unknown_do_not_retry_blindly", "unknown_future_status"]
+)
+async def test_delete_protects_snapshots_needed_by_unresolved_jobs(
+    hass, restore_setup, field, status
+):
+    _, _, state, _, _ = restore_setup
+    state["archive"]["jobs"]["failed"] = {"job_id": "failed", "status": status, field: "saved"}
+    with pytest.raises(ServiceValidationError, match="unresolved restore"):
+        await call(hass, "delete_routine_backup", backup_id="saved", confirm=True)
+    assert "saved" in state["archive"]["backups"]
+
+
+async def test_reviewed_restore_snapshot_can_be_deleted_offline(hass, restore_setup, source):
+    from homeassistant.config_entries import ConfigEntryState
+
+    _, props, state, _, request = restore_setup
+    source.state = ConfigEntryState.NOT_LOADED
+    state["archive"]["jobs"]["reviewed"] = {
+        "status": "reviewed_by_admin",
+        "recovery_backup_id": "saved",
+    }
+    await call(hass, "delete_routine_backup", backup_id="saved", confirm=True)
+    assert not state["archive"]["backups"]
+    assert "reviewed" in state["archive"]["jobs"]
+    request.assert_not_called()
+    props._mqtt_rpc_channel.send_command.assert_not_called()
+
+
+async def test_delete_storage_failure_leaves_loaded_archive_untouched(hass, restore_setup):
+    _, _, state, store, _ = restore_setup
+    store.async_load.side_effect = None
+    store.async_load.return_value = state["archive"]
+    store.async_save.side_effect = OSError("disk full")
+    with pytest.raises(HomeAssistantError, match="storage failed"):
+        await call(hass, "delete_routine_backup", backup_id="saved", confirm=True)
+    assert "saved" in state["archive"]["backups"]
+
+
+async def test_delete_rejects_unknown_backup_and_non_admin(hass, restore_setup):
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+
+    with pytest.raises(ServiceValidationError, match="Unknown backup"):
+        await call(hass, "delete_routine_backup", backup_id="missing", confirm=True)
+    hass.auth = SimpleNamespace(
+        async_get_user=AsyncMock(return_value=SimpleNamespace(is_admin=False))
+    )
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            "roborock_routines",
+            "delete_routine_backup",
+            {"device_id": "device-1", "backup_id": "saved", "confirm": True},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id="ordinary"),
+        )

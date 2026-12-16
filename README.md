@@ -33,6 +33,8 @@ existing backups, select routines and review a guarded restore. The same actions
 are available as `roborock_routines.backup_routines`, `get_routine_backups` and
 `restore_routines`; existing automation calls and backup IDs remain compatible.
 `acknowledge_restore_job` records explicit review after an interrupted restore.
+Version 0.7.1 adds confirmed **Delete backup** / `delete_routine_backup`, protecting
+snapshots referenced by unresolved jobs and preserving recovery-job history.
 
 See [local backups and service-call examples](docs/BACKUPS.md). Restore repairs
 **existing IDs**; it does not recreate deleted routines, overwrite changed schedules,

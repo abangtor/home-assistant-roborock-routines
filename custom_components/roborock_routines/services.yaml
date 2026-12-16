@@ -246,3 +246,15 @@ acknowledge_restore_job:
       default: false
       selector:
         boolean: {}
+
+delete_routine_backup:
+  fields:
+    device_id: *id001
+    backup_id:
+      required: true
+      selector:
+        text: {}
+    confirm:
+      default: false
+      selector:
+        boolean: {}
