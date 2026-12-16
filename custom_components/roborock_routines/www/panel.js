@@ -199,7 +199,9 @@ export class RoborockRoutinesPanel extends HTMLElement {
     );
   }
   invalidate() {
+    const hadPreview = Boolean(this.preview);
     this.preview = null;
+    if (hadPreview) this.render();
   }
   draftData() {
     const d = clone(this.draft);
@@ -491,6 +493,7 @@ export class RoborockRoutinesPanel extends HTMLElement {
                 ? [...(step.rooms || []), sid]
                 : step.rooms.filter((x) => x !== sid);
               this.invalidate();
+              this.render();
             },
           });
         grid.append(this.el("label", {}, [box, name]));

@@ -47,12 +47,12 @@ async def known_ranges(hass, entry, vacuum, routines, flag, archive=None):
         if key in bindings and value.get("binding") == bindings[key]:
             result[key] = _rectangle(value["range"])
     # Existing private backups migrate automatically, but only exact task bindings.
-    for snapshot in (archive or {}).get("backups", {}).values():
+    for snapshot in reversed(list((archive or {}).get("backups", {}).values())):
         if snapshot.get("map_flag") != flag:
             continue
         old = zone_bindings(snapshot.get("routines", []), flag)
         for key, value in snapshot.get("zone_ranges", {}).items():
-            if key in bindings and old.get(key) == bindings[key]:
+            if key not in result and key in bindings and old.get(key) == bindings[key]:
                 result[key] = _rectangle(value)
     return result
 
