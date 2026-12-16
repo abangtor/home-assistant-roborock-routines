@@ -1,0 +1,5 @@
+homeassistant==2026.12.2
+python-roborock==7.26.1
+pytest>=8,<10
+pytest-asyncio>=1,<2
+ruff>=0.12,<1

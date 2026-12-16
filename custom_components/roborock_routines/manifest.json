@@ -1,0 +1,13 @@
+{
+  "domain": "roborock_routines",
+  "name": "Roborock Routines",
+  "codeowners": ["@abangtor"],
+  "config_flow": true,
+  "dependencies": ["roborock"],
+  "documentation": "https://github.com/abangtor/home-assistant-roborock-routines",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/abangtor/home-assistant-roborock-routines/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

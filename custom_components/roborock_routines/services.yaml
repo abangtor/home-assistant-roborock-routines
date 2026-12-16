@@ -1,0 +1,13 @@
+get_routines:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: roborock
+          entity:
+            domain: vacuum
+    refresh:
+      default: false
+      selector:
+        boolean:

@@ -1,0 +1,28 @@
+{
+  "title": "Roborock Routines",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Attach to Roborock",
+        "description": "Select your existing official Roborock integration. Its current login is reused; no additional credentials or device controls are created.",
+        "data": {"source_entry_id": "Roborock integration"}
+      }
+    },
+    "error": {"source_unavailable": "The selected Roborock integration is no longer available."},
+    "abort": {
+      "already_configured": "This Roborock integration already has a companion.",
+      "no_available_roborock": "Set up and load the official Roborock integration first. All loaded accounts may already have companions."
+    }
+  },
+  "entity": {"sensor": {"routine_configurations": {"name": "Routine configurations"}}},
+  "services": {
+    "get_routines": {
+      "name": "Get routine configurations",
+      "description": "Return decoded workflows for an existing vacuum without executing them.",
+      "fields": {
+        "device_id": {"name": "Vacuum", "description": "Existing Roborock vacuum device."},
+        "refresh": {"name": "Refresh", "description": "Request a cloud refresh before returning. Requests are debounced for 60 seconds."}
+      }
+    }
+  }
+}
