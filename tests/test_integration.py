@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from roborock.exceptions import RoborockInvalidCredentials
 
@@ -79,7 +80,7 @@ async def test_discovery_skips_docks_non_v1_and_disabled_devices(hass, source):
         "dock": SimpleNamespace(),
         "other": SimpleNamespace(api=object()),
     }
-    registry = MagicMock()
+    registry = MagicMock(spec=dr.DeviceRegistry)
     registry.async_get_device.return_value = SimpleNamespace(
         id="ha-device-1",
         config_entries={source.entry_id},
@@ -104,8 +105,14 @@ async def test_unknown_runtime_fails_clearly(hass, source):
 async def test_sensor_attaches_to_official_device_and_excludes_workflow_history(hass, entry):
     coordinator = RoutinesCoordinator(hass, entry, [VACUUM])
     coordinator.async_set_updated_data({"duid-1": ROUTINES})
-    sensor = RoutineConfigurationsSensor(coordinator, VACUUM)
-    assert sensor.device_info["identifiers"] == {("roborock", "duid-1")}
+    device = SimpleNamespace(id=VACUUM.device_id, config_entry_id="official-entry")
+    registry = MagicMock(spec=dr.DeviceRegistry)
+    registry.async_get.return_value = device
+    with patch("custom_components.roborock_routines.sensor.dr.async_get", return_value=registry):
+        sensor = RoutineConfigurationsSensor(coordinator, VACUUM)
+    assert sensor.device_info is None
+    assert sensor.device_entry is device
+    registry.async_get.assert_called_once_with(VACUUM.device_id)
     assert sensor.native_value == 1
     assert sensor.extra_state_attributes == {"routines": ROUTINES}
     assert "routines" in sensor._unrecorded_attributes
@@ -218,3 +225,41 @@ async def test_response_service_rejects_failed_data_and_unloaded_source(hass, so
             blocking=True,
             return_response=True,
         )
+
+
+async def test_current_ha_platform_keeps_existing_device_without_creating_duplicate(hass, entry):
+    from homeassistant.helpers.entity_platform import EntityPlatform
+
+    if not hasattr(EntityPlatform, "_async_get_entity_device"):
+        pytest.skip("Direct existing-device attachment is a current HA API; exercised in CI")
+    coordinator = RoutinesCoordinator(hass, entry, [VACUUM])
+    device = SimpleNamespace(id=VACUUM.device_id, config_entry_id="official-entry")
+    registry = MagicMock(spec=dr.DeviceRegistry)
+    registry.async_get.return_value = device
+    with patch("custom_components.roborock_routines.sensor.dr.async_get", return_value=registry):
+        sensor = RoutineConfigurationsSensor(coordinator, VACUUM)
+        resolved = EntityPlatform._async_get_entity_device(
+            SimpleNamespace(hass=hass), sensor, entry.entry_id, None
+        )
+    assert resolved is device
+    registry.async_get_or_create.assert_not_called()
+    registry.async_update_device.assert_not_called()
+
+
+async def test_source_unload_during_request_does_not_publish_success(hass, source, entry):
+    hass.config_entries.async_get_entry.return_value = source
+    coordinator = RoutinesCoordinator(hass, entry, [VACUUM])
+
+    async def read(*args):
+        source.state = ConfigEntryState.NOT_LOADED
+        return ROUTINES
+
+    with (
+        patch("custom_components.roborock_routines.coordinator.async_get_clientsession"),
+        patch(
+            "custom_components.roborock_routines.coordinator.async_get_raw_routines",
+            side_effect=read,
+        ),
+        pytest.raises(UpdateFailed, match="unloaded during"),
+    ):
+        await coordinator._async_update_data()

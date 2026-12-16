@@ -44,8 +44,18 @@ def discover_vacuums(hass: HomeAssistant, source: ConfigEntry) -> list[VacuumSou
         if getattr(properties, "routines", None) is None:
             continue
         duid = coordinator.duid
-        device = registry.async_get_device(identifiers={(SOURCE_DOMAIN, duid)})
-        if device is None or source.entry_id not in device.config_entries or device.disabled_by:
+        if lookup := getattr(registry, "async_get_device_by_identifier", None):
+            device = lookup((SOURCE_DOMAIN, duid), source.entry_id)
+        else:
+            # Compatibility for baseline tests / older Core lookup APIs.
+            device = registry.async_get_device(identifiers={(SOURCE_DOMAIN, duid)})
+        if device is None or device.disabled_by:
+            continue
+        owner = getattr(device, "config_entry_id", None)
+        if owner is not None:
+            if owner != source.entry_id:
+                continue
+        elif source.entry_id not in device.config_entries:
             continue
         vacuums.append(
             VacuumSource(duid, device.id, device.name_by_user or device.name or "Roborock")
@@ -94,4 +104,6 @@ class RoutinesCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any]]]]
                 "Unable to read routine configurations; "
                 "check Roborock connectivity and compatibility"
             ) from err
+        if source.state is not ConfigEntryState.LOADED:
+            raise UpdateFailed("The official Roborock integration unloaded during the read")
         return result

@@ -5,11 +5,10 @@ from __future__ import annotations
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import SOURCE_DOMAIN
 from .coordinator import RoutinesCoordinator, VacuumSource
 
 
@@ -34,9 +33,13 @@ class RoutineConfigurationsSensor(CoordinatorEntity[RoutinesCoordinator], Sensor
         super().__init__(coordinator)
         self._vacuum = vacuum
         self._attr_unique_id = f"{coordinator.source_entry_id}_{vacuum.duid}_routine_configurations"
-        # Same identifier as Core: entities are attached to the existing vacuum,
-        # not a duplicate vacuum or a synthetic account/dock device.
-        self._attr_device_info = DeviceInfo(identifiers={(SOURCE_DOMAIN, vacuum.duid)})
+        # HA 2026.12 devices are owned by one config entry. Reusing Core's
+        # identifiers in DeviceInfo would create a companion-owned duplicate.
+        # The entity platform supports referencing an existing device directly
+        # when device_info is None; never transfer ownership or edit Core's device.
+        self.device_entry = dr.async_get(coordinator.hass).async_get(vacuum.device_id)
+        if self.device_entry is None:
+            raise ValueError("The official Roborock vacuum device no longer exists")
 
     @property
     def native_value(self) -> int:
