@@ -543,3 +543,21 @@ def test_readback_allows_only_observed_legacy_aliases_and_timer_json_format():
     changed = deepcopy(after)
     changed["new_flag"] = "unrecognized"
     assert not management_workflows_match(before, changed)
+
+
+def test_customized_zone_task_is_reused_but_never_rebuilt_with_stale_zone_ids():
+    r = full_routine()
+    r["enabled"] = True
+    entry = r["param"]["action"]["items"][0]["param"]["params"]["data"][0]
+    entry["zones"][0]["range"] = [1, 2, 3, 4]
+    entry["new_zones"] = [{"id": 0, "fan_power": 105}]
+    d = draft(r)
+    result = plan(d, r, {"old-zone": {"tid": "old-zone", "map_flag": 0, "zones": [{"zid": 0}]}})
+    assert not result["tasks"]
+    assert (
+        result["workflow"]["action"]["items"][0]["param"]["params"]["data"][0]["new_zones"]
+        == entry["new_zones"]
+    )
+    d["rebuild_tasks"] = True
+    with pytest.raises(RoutineDataError, match="Customized tasks"):
+        plan(d, r, {})

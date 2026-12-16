@@ -204,6 +204,11 @@ def make_plan(current, draft, duid, flag, rooms, ranges, inventory):
         original = old_by_id.get(aid)
         prior_step = next((x for x in old_steps if x["action_id"] == aid), None)
         same_kind = prior_step is not None and step["kind"] == prior_step["kind"]
+        customized = bool(settings.get("new_segments") or settings.get("new_zones"))
+        if customized and not same_kind:
+            raise RoutineDataError(
+                "Customized step bindings cannot be changed safely in this editor"
+            )
         prior_data = None
         if same_kind:
             p = original["param"]["params"]
@@ -280,6 +285,11 @@ def make_plan(current, draft, duid, flag, rooms, ranges, inventory):
                 data = {**prior_data, **settings}
                 reused.append({"action_id": aid, "tid": prior_data["tid"]})
             else:
+                if customized:
+                    raise RoutineDataError(
+                        "Customized tasks require a verified reusable binding; "
+                        "rebuild them in the Roborock app first"
+                    )
                 if unchanged and not draft.get("rebuild_tasks", False):
                     raise RoutineDataError(
                         "Existing task cannot be verified; explicitly choose rebuild_tasks "
