@@ -32,7 +32,11 @@ def _failure_details(err, phase):
     details = {"phase": phase, "exception_type": type(err).__name__}
     if isinstance(err, RoutineDataError):
         details["reason"] = str(err)
-    elif isinstance(err, TimeoutError):
+    elif isinstance(err, TimeoutError) or (
+        phase == "native_task_request"
+        and isinstance(err, RoborockException)
+        and re.fullmatch(r"Command timed out after \d+(?:\.\d+)?s", str(err))
+    ):
         details["reason"] = "Request timed out; its outcome may be unknown"
     else:
         details["reason"] = "Request or checkpoint failed; inspect the pending operation"
@@ -208,6 +212,17 @@ def async_setup_restore_services(hass):
                     call.data["room_mapping"],
                     call.data["zone_ranges"],
                 )
+                # The app registers saved tasks through MQTT. Reuse Core's
+                # existing MQTT-only channel: no new connection or monkey patch,
+                # and no local attempt that can time out after a successful write.
+                task_channel = getattr(properties, "_mqtt_rpc_channel", None)
+                if any(item["tasks"] for item in plan["routines"]) and not callable(
+                    getattr(task_channel, "send_command", None)
+                ):
+                    plan["ready"] = False
+                    plan["blockers"].append(
+                        {"reason": "Official MQTT saved-task channel is unavailable"}
+                    )
                 if (
                     properties.status.state != 8
                     or properties.status.in_cleaning != 0
@@ -254,6 +269,7 @@ def async_setup_restore_services(hass):
                         or entry.runtime_data is not coordinator
                         or not entry.options.get(CONF_ALLOW_WRITES, False)
                         or _properties(source, vacuum.duid) is not properties
+                        or getattr(properties, "_mqtt_rpc_channel", None) is not task_channel
                     ):
                         raise RoutineDataError(
                             "Integration/account or write permission changed during restore"
@@ -276,7 +292,7 @@ def async_setup_restore_services(hass):
                                 raise RoutineDataError("Unsupported saved-task command")
                             phase = "native_task_request"
                             async with asyncio.timeout(30):
-                                result = await properties.command.send(
+                                result = await task_channel.send_command(
                                     task["command"], params=task["params"]
                                 )
                             phase = "native_task_response_validation"
@@ -304,6 +320,22 @@ def async_setup_restore_services(hass):
                             raise RoutineDataError(
                                 "Routine changed in the app during restore; stopped"
                             )
+                        if (
+                            not item["tasks"]
+                            and workflows_match(item["workflow"], live[0]["param"])
+                            and live[0].get("enabled") == item["expected_enabled"]
+                            and live[0].get("extra") is None
+                        ):
+                            # Whole-house steps have no map-bound task references.
+                            # Avoid needless PUTs that reassign timer/legacy metadata.
+                            job["completed"].append(
+                                {
+                                    "routine_id": item["routine_id"],
+                                    "unchanged_workflow_verified": True,
+                                }
+                            )
+                            await store.async_save(archive)
+                            continue
                         await _require_idle(properties, flag)
                         check_context()
                         job["pending_operation"] = {

@@ -57,6 +57,7 @@ async def restore_setup(hass, source, entry):
         ),
         command=SimpleNamespace(send=AsyncMock(side_effect=rpc)),
     )
+    properties._mqtt_rpc_channel = SimpleNamespace(send_command=properties.command.send)
     source.runtime_data = {"duid-1": SimpleNamespace(duid="duid-1", properties_api=properties)}
     entry.runtime_data = RoutinesCoordinator(
         hass, entry, [VacuumSource("duid-1", "device-1", "Vacuum")]
@@ -106,6 +107,43 @@ async def test_default_preview_never_registers_tasks_or_updates_cloud(hass, rest
     props.command.send.assert_not_called()
     request.assert_not_called()
     store.async_save.assert_not_called()
+
+
+async def test_saved_tasks_use_existing_mqtt_channel_not_adaptive_control(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    mqtt_send = props._mqtt_rpc_channel.send_command
+    props.command.send = AsyncMock(side_effect=AssertionError("Adaptive channel must not be used"))
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["workflow_verified"]
+    mqtt_send.assert_awaited_once()
+    props.command.send.assert_not_called()
+
+
+async def test_missing_mqtt_channel_blocks_before_writes(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    del props._mqtt_rpc_channel
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["status"] == "blocked_before_writes"
+    assert "MQTT" in result["plan"]["blockers"][0]["reason"]
+    request.assert_not_called()
+    props.command.send.assert_not_called()
+    store.async_save.assert_not_called()
+
+
+async def test_unchanged_whole_house_workflow_is_verified_without_put(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    original = saved_routine()
+    command = original["param"]["action"]["items"][0]["param"]
+    command.update(method="do_scenes_app_start", params=[{"fan_power": 104}])
+    original["param"]["matchType"] = "NONE"
+    state["archive"]["backups"]["saved"] = snapshot([original])
+    state["current"] = [deepcopy(original)]
+    result = await call(hass, dry_run=False, confirm=True, clear_invalid_flags=True)
+    assert result["workflow_verified"]
+    assert result["job"]["completed"] == [{"routine_id": 123, "unchanged_workflow_verified": True}]
+    request.assert_not_called()
+    props.command.send.assert_not_called()
+    assert state["current"] == [original]
 
 
 async def test_backup_is_private_local_archive_not_a_cloud_change(hass, restore_setup):
@@ -299,6 +337,19 @@ async def test_native_error_code_is_kept_without_raw_transport_payload(hass, res
     assert "private-device-payload" not in str(job)
     assert "private-device-payload" not in str(caught.value)
     assert props.command.send.await_count == 1
+
+
+async def test_library_wrapped_timeout_is_classified_without_retry(hass, restore_setup):
+    from roborock.exceptions import RoborockException
+
+    entry, props, state, store, request = restore_setup
+    props.command.send.side_effect = RoborockException("Command timed out after 10.0s")
+    with pytest.raises(HomeAssistantError, match="timed out"):
+        await call(hass, dry_run=False, confirm=True)
+    job = next(iter(state["archive"]["jobs"].values()))
+    assert job["failure"]["reason"] == "Request timed out; its outcome may be unknown"
+    assert props.command.send.await_count == 1
+    request.assert_not_called()
 
 
 async def test_local_jobs_remain_readable_when_official_entry_unloaded(hass, restore_setup, source):

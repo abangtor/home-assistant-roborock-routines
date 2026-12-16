@@ -306,6 +306,12 @@ The app's captured two-phase protocol is:
 1. Register each room task with **`set_scenes_segments`**, or zone task with
    **`set_scenes_zones`**. These are saved-task registration commands, **not** the
    `do_scenes_*` commands that execute cleaning.
+   Since 0.3.3 these use the official entry's already-connected MQTT-only RPC
+   channel, like the captured app protocol, rather than the adaptive local-first
+   command trait. This avoids local timeout/fallback attempts for these writes.
+   No new connection is opened and normal vacuum controls are unchanged. The
+   private `PropertiesApi._mqtt_rpc_channel` compatibility dependency is checked
+   before any write; a missing channel blocks instead of falling back.
 2. Validate the returned `tid`, map flag and room/zone IDs. Substitute only these
    references into the saved workflow, keeping its settings and group order.
 3. **`PUT /user/scene/{id}/param`** updates the existing cloud workflow. Read it
@@ -314,6 +320,9 @@ The app's captured two-phase protocol is:
 Whole-house `do_scenes_app_start` steps need no saved task registration. A **Full**
 routine that does **zone → whole-house cleaning** stays in that exact order; its
 whole-house command and settings are not replaced with room cleaning.
+Since 0.3.3 an already-matching, unflagged whole-house-only routine is verified
+without rewriting it, avoiding unnecessary timer/legacy metadata normalization
+by the cloud. Different workflows still require normal verified restoration.
 
 **Evidence and limits:** [captured app protocol](https://github.com/DonSidro/LocalRock/issues/144)
 was demonstrated on an a294 vacuum. The companion's restore implementation is
