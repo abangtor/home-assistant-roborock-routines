@@ -9,6 +9,7 @@ from custom_components.roborock_routines.restore import (
     apply_task_response,
     build_plan,
     encoded_workflow,
+    workflows_match,
 )
 from tests.test_extended_api import workflow
 
@@ -43,6 +44,50 @@ def test_unknown_backup_enablement_blocks_restore():
     plan = plan_for(saved)
     assert not plan["ready"]
     assert "intended routine enablement" in plan["blockers"][0]["reason"]
+
+
+def test_cloud_timer_ids_are_not_schedule_definitions():
+    saved = snapshot([full_routine()])
+    saved["zone_ranges"] = {"123:2:0:0": [100, 200, 300, 400]}
+    saved["routines"][0]["param"]["triggers"][0]["id"] = 101
+    original = deepcopy(saved)
+    current = deepcopy(saved["routines"])
+    current[0]["param"]["triggers"][0]["id"] = 202
+    plan = build_plan(saved, current, {7: "Kitchen"}, 0, "duid-1")
+    assert plan["ready"]
+    assert workflows_match(saved["routines"][0]["param"], current[0]["param"])
+    assert saved == original
+    assert current[0]["param"]["triggers"][0]["id"] == 202
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("param", '{"enabled":true}'),
+        ("entityId", "other"),
+        ("type", "OTHER"),
+        ("unknown", "changed"),
+        ("id", "invalid-id"),
+    ],
+)
+def test_timer_id_normalization_does_not_hide_other_schedule_changes(field, value):
+    before = full_routine()["param"]
+    before["triggers"][0]["id"] = 101
+    after = deepcopy(before)
+    after["triggers"][0].update(id=202)
+    after["triggers"][0][field] = value
+    assert not workflows_match(before, after)
+
+
+def test_timer_normalization_preserves_actions_and_other_trigger_ids():
+    before = full_routine()["param"]
+    after = deepcopy(before)
+    after["action"]["items"][0]["param"]["params"]["data"][0]["tid"] = "unexpected"
+    assert not workflows_match(before, after)
+    before["triggers"] = [{"id": 101, "type": "EVENT"}]
+    after = deepcopy(before)
+    after["triggers"][0]["id"] = 202
+    assert not workflows_match(before, after)
 
 
 def test_room_name_mapping_preserves_settings_and_order():

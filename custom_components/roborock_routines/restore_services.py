@@ -24,7 +24,7 @@ from .api import (
 )
 from .const import CONF_ALLOW_WRITES, DOMAIN
 from .context import resolve_device
-from .restore import apply_task_response, build_plan, encoded_workflow
+from .restore import apply_task_response, build_plan, encoded_workflow, workflows_match
 
 
 def _failure_details(err, phase):
@@ -332,7 +332,7 @@ def async_setup_restore_services(hass):
                             raise RoutineDataError(
                                 "Cloud routine missing or duplicated on read-back"
                             )
-                        if restored[0]["param"] != item["workflow"]:
+                        if not workflows_match(item["workflow"], restored[0]["param"]):
                             raise RoutineDataError("Cloud workflow read-back mismatch; stopped")
                         # A map restore can disable/flag the live routine. PUT /param
                         # may automatically re-enable it. The clean backup, not that

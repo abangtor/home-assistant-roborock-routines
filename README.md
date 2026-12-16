@@ -384,6 +384,10 @@ with cleaning complete. These are rechecked during the restore. Maps are never
 switched, backed up, or restored by this integration.
 
 Routine IDs, names, settings, step order, and timer definitions are preserved.
+Version 0.3.2 ignores only cloud-reassigned positive numeric `TIMER` row IDs
+when comparing schedules and workflow read-back. Timer order, parameters,
+enablement, targets, and unknown fields still compare exactly, as do all cleaning
+actions and saved-task references. This does not ignore actual schedule changes.
 A live timer configuration that differs from the backup blocks restoration;
 disabled timers are not overwritten with enabled backup timers. There is no
 explicit enable request. Read-back must match the **source backup's intended

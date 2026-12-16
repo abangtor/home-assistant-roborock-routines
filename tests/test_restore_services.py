@@ -332,6 +332,30 @@ async def test_full_zone_then_house_restores_end_to_end_without_cleaning(hass, r
     assert state["current"][0]["param"]["triggers"] == original["param"]["triggers"]
 
 
+async def test_cloud_reassigned_timer_id_does_not_fail_verified_restore(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    original = full_routine()
+    original["param"]["triggers"][0]["id"] = 101
+    state["archive"]["backups"]["saved"] = snapshot([original])
+    state["current"] = [deepcopy(original)]
+    props.command.send.side_effect = None
+    props.command.send.return_value = [{"tid": "new-zone", "map_flag": 0, "zones": [{"zid": 8}]}]
+    original_request = request.side_effect
+
+    async def cloud(*args, **kwargs):
+        result = await original_request(*args, **kwargs)
+        state["current"][0]["param"]["triggers"][0]["id"] = 202
+        return result
+
+    request.side_effect = cloud
+    result = await call(
+        hass, dry_run=False, confirm=True, zone_ranges={"123:2:0:0": [100, 200, 300, 400]}
+    )
+    assert result["workflow_verified"]
+    assert state["current"][0]["param"]["triggers"][0]["param"] == '{"enabled":false}'
+    assert props.command.send.await_count == 1
+
+
 async def test_map_change_after_task_registration_prevents_cloud_write(hass, restore_setup):
     entry, props, state, store, request = restore_setup
 

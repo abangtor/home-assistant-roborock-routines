@@ -35,6 +35,34 @@ def encoded_workflow(workflow):
     return result
 
 
+def schedule_definition(triggers):
+    """Ignore only positive numeric TIMER row IDs reassigned by the cloud.
+
+    Order, timer parameters (including enabled/cron/timezone), entity targets,
+    types, and unknown fields still compare exactly. Never mutate snapshots.
+    """
+    result = deepcopy(triggers)
+    if isinstance(result, list):
+        for trigger in result:
+            if (
+                isinstance(trigger, dict)
+                and trigger.get("type") == "TIMER"
+                and type(trigger.get("id")) is int
+                and trigger["id"] > 0
+            ):
+                trigger.pop("id")
+    return result
+
+
+def workflows_match(expected, actual):
+    """Compare every workflow field except cloud-managed timer row IDs."""
+    left, right = deepcopy(expected), deepcopy(actual)
+    for workflow in (left, right):
+        if isinstance(workflow, dict) and "triggers" in workflow:
+            workflow["triggers"] = schedule_definition(workflow["triggers"])
+    return left == right
+
+
 def _rectangle(value):
     if (
         not isinstance(value, list)
@@ -88,7 +116,9 @@ def build_plan(snapshot, current, rooms, map_flag, duid, room_mapping=None, zone
             if type(routine.get("enabled")) is not bool:
                 raise RoutineDataError("Backup is missing the intended routine enablement")
             workflow, items = command_items(routine["param"])
-            if workflow.get("triggers", []) != live.get("param", {}).get("triggers", []):
+            if schedule_definition(workflow.get("triggers", [])) != schedule_definition(
+                live.get("param", {}).get("triggers", [])
+            ):
                 raise RoutineDataError(
                     "Schedule differs from backup; live timers will not be overwritten"
                 )
