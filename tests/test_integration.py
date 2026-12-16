@@ -84,9 +84,13 @@ async def test_discovery_skips_docks_non_v1_and_disabled_devices(hass, source):
     registry.async_get_device.return_value = SimpleNamespace(
         id="ha-device-1",
         config_entries={source.entry_id},
+        config_entry_id=source.entry_id,
         disabled_by=None,
         name="Vacuum",
         name_by_user=None,
+    )
+    registry.async_get_device_by_identifier = MagicMock(
+        return_value=registry.async_get_device.return_value
     )
     with patch(
         "custom_components.roborock_routines.coordinator.dr.async_get", return_value=registry
