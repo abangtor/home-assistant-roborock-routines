@@ -325,8 +325,12 @@ without rewriting it, avoiding unnecessary timer/legacy metadata normalization
 by the cloud. Different workflows still require normal verified restoration.
 
 **Evidence and limits:** [captured app protocol](https://github.com/DonSidro/LocalRock/issues/144)
-was demonstrated on an a294 vacuum. The companion's restore implementation is
-unit-tested against that contract, **not live-tested on every model or Morvin**.
+was demonstrated on an a294 vacuum. Version 0.3.3 was also live-tested on an
+original Q Revo: a separately requested map restore, a one-minute wait, eight
+acknowledged saved-task registrations, and verification of six routines. Cleaning
+settings and action order matched the clean backup after substituting acknowledged
+task references and allowing cloud-managed timer IDs. This is not validation on
+every model or firmware.
 An unsupported response fails closed. A successful restore response verifies the
 cloud workflow, **not** a cleaning run. No cleaning test runs automatically.
 
@@ -406,10 +410,13 @@ invalid-action metadata on a successful workflow PUT. Version 0.3.1 accepts this
 when the clean source backup was enabled; a disabled backup becoming enabled
 still stops the job. No enable/disable endpoint is guessed.
 
-`clear_invalid_flags` defaults to **false**. Set it true only to submit an empty
-client-validity report **after** a routine's new workflow is read-back verified.
-This is separate from native task recreation; it is not used as a shortcut for
-repair. Validity-report persistence/side effects still need live verification.
+Keep `clear_invalid_flags: false`. Live testing showed that an accepted empty
+client-validity report could leave a repaired routine **disabled**, even with
+`invalidActions: []`. Workflow PUTs already cleared invalid metadata and restored
+the intended enablement in the successful test. The optional reporting endpoint
+is experimental, is not a repair shortcut, and should not be used in an automatic
+map-recovery sequence. A response acknowledging a report does not verify its
+subsequent enablement effects.
 
 ### Partial failures and local recovery
 
@@ -431,6 +438,15 @@ or automatically resume/rollback mutations; the underlying official device
 transport remains responsible for its own delivery behaviour. Some task
 registrations may remain on the robot after a partial failure. There is no
 verified cleanup command, so the integration does not guess one.
+
+Repeated standalone registration tests eventually received native `-10007`
+(`invalid status`) while docked. A subsequent map restore reset the observed zone
+IDs and the complete restore succeeded. Do not infer an exact storage limit or
+send undocumented cleanup commands from this observation. Avoid repeatedly
+re-registering tasks merely to test availability.
+
+A client/MCP timeout does not mean the HA service stopped. Read the saved job
+before any retry; a complete restore can take longer than the tool's timeout.
 
 A recovery snapshot is **not a transactional undo**: restoring old definitions
 cannot magically recover previously missing native tasks or zone coordinates.
