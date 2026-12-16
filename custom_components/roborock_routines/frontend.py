@@ -75,7 +75,7 @@ async def async_setup_panel(hass, entry):
             webcomponent_name="roborock-routines-panel",
             sidebar_title="Roborock Routines",
             sidebar_icon="roborock-routines:routines",
-            module_url="/roborock_routines/panel.js?v=0.4.1",
+            module_url="/roborock_routines/panel.js?v=0.5.0",
             require_admin=True,
             config_panel_domain=DOMAIN,
         )

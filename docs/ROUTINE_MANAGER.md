@@ -1,4 +1,4 @@
-# Routine manager (0.4)
+# Routine manager (0.5)
 
 ## Open the interface
 
@@ -8,11 +8,34 @@ no dashboard card/resource to configure. The companion still attaches to the
 existing official Roborock account/device, without another login or connection.
 Headless installations retain the service actions.
 
-Select a vacuum, then an existing routine or **New routine**. The panel supports:
+Select a vacuum to see searchable routine cards with enabled/disabled status and
+cleaning-flow icons. Open **Edit routine**, or choose **New routine**:
+
+1. **Cleaning** — name the routine; add whole-house, room or zone steps. Expand
+   one step to edit it. Room chips select areas; arrows change room/step order.
+   Friendly suction/water/mop choices use the vacuum's supported modes.
+2. **Schedule** — optionally add weekly schedules using time and weekday controls.
+   New schedules are disabled by default. Existing schedules are preserved unless
+   edited. Advanced cron/JSON is in an expandable section.
+3. **Review** — generate a server-validated preview showing the ordered cleaning
+   flow, settings, schedules and expected enablement. Inspect **Technical details**
+   for the exact plan, then **Confirm and apply** with a final confirmation.
+
+The interface follows HA theme colors, card styling and spacing, with mobile
+layouts, local icons, keyboard focus indicators and touch-sized controls. Leaving
+an edited draft via the panel's navigation/refresh/device picker asks before
+discarding it. A lost write response blocks applying again until refreshed and
+reviewed; read/preview validation errors leave the draft editable.
+
+Map drawing is under the zone step; exact millimetre entry remains available in
+**Rectangle coordinates**. **Advanced maintenance & recovery jobs** is collapsed
+by default and contains the experimental native task reconciliation and job audit.
+
+The panel supports:
 
 - Create, rename, modify, and delete app routines, retaining IDs when editing.
 - Add/remove/reorder whole-house, room, and rectangular-zone steps.
-- Select rooms from the current map; their selection order becomes cleaning order.
+- Select rooms from the current map, then reorder them with the arrow controls.
 - Change fan/water/mop modes using model-specific labels exposed by the official
   status trait. Unknown codes and advanced settings remain available and preserved.
 - Add/edit/remove weekly timers with time, weekdays, timezone and enablement.
@@ -178,9 +201,9 @@ for task registration, geometry provenance and verified CRUD.
 
 ## Verification status
 
-The existing 0.3.3 map/routine recovery was live-tested previously. New 0.4 CRUD,
+The existing 0.3.3 map/routine recovery was live-tested previously. New 0.4/0.5 CRUD,
 frontend, task reuse/deduplication, storage migration, and reconciliation are tested
 with real HA/library classes and mocked robot/cloud boundaries plus a real
-Chromium desktop/mobile panel smoke test. **No 0.4 code was deployed or live
+Chromium desktop/mobile panel smoke test. **No 0.4/0.5 code was deployed or live
 create/edit/delete/reconcile operation performed as part of implementation.**
 Installation and controlled real-device validation require separate authorization.
