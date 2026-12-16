@@ -226,3 +226,56 @@ async def test_local_jobs_remain_readable_when_official_entry_unloaded(hass, res
     source.state = ConfigEntryState.NOT_LOADED
     result = await call(hass, "get_routine_backups")
     assert result["backups"][0]["backup_id"] == "saved"
+
+
+async def test_full_zone_then_house_restores_end_to_end_without_cleaning(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    original = full_routine()
+    state["archive"]["backups"]["saved"] = snapshot([original])
+    state["current"] = [deepcopy(original)]
+
+    async def register(command, params):
+        assert command == "set_scenes_zones"
+        assert len(state["archive"]["backups"]) >= 2
+        return [{"tid": "new-zone", "map_flag": 0, "zones": [{"zid": 8}]}]
+
+    props.command.send.side_effect = register
+    result = await call(
+        hass, dry_run=False, confirm=True, zone_ranges={"123:2:0:0": [100, 200, 300, 400]}
+    )
+    assert result["workflow_verified"]
+    assert props.command.send.await_count == 1
+    steps = state["current"][0]["param"]["action"]["items"]
+    assert [s["param"]["method"] for s in steps] == ["do_scenes_zones", "do_scenes_app_start"]
+    assert steps[1] == original["param"]["action"]["items"][1]
+    assert state["current"][0]["param"]["triggers"] == original["param"]["triggers"]
+
+
+async def test_map_change_after_task_registration_prevents_cloud_write(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+
+    async def register(command, params):
+        props.maps.current_map = 1
+        return [{"tid": "new", "map_flag": 0, "segs": [{"sid": 7}]}]
+
+    props.command.send.side_effect = register
+    with pytest.raises(HomeAssistantError, match="Restore stopped"):
+        await call(hass, dry_run=False, confirm=True)
+    request.assert_not_called()
+
+
+async def test_storage_uses_private_atomic_store(hass, entry):
+    from custom_components.roborock_routines.restore_services import _store
+
+    entry.runtime_data = SimpleNamespace()
+    vacuum = VacuumSource("duid-1", "device-1", "Vacuum")
+    with patch("custom_components.roborock_routines.restore_services.Store") as factory:
+        first = _store(hass, entry, vacuum)
+        assert _store(hass, entry, vacuum) is first
+        factory.assert_called_once_with(
+            hass,
+            1,
+            "roborock_routines.companion-entry.duid-1.routine_backups",
+            private=True,
+            atomic_writes=True,
+        )
