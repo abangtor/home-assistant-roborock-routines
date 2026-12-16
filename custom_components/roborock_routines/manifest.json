@@ -15,6 +15,7 @@
     "cloud"
   ],
   "dependencies": [
+    "http",
     "roborock"
   ],
   "documentation": "https://github.com/abangtor/home-assistant-roborock-routines",
