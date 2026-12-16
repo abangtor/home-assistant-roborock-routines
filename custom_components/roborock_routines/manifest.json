@@ -1,10 +1,19 @@
 {
   "domain": "roborock_routines",
   "name": "Roborock Routines",
+  "after_dependencies": [
+    "frontend"
+  ],
+  "categories": [
+    "appliances_cleaning.cleaning"
+  ],
   "codeowners": [
     "@abangtor"
   ],
   "config_flow": true,
+  "connectivity": [
+    "cloud"
+  ],
   "dependencies": [
     "roborock"
   ],
@@ -13,8 +22,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/abangtor/home-assistant-roborock-routines/issues",
   "requirements": [],
-  "version": "0.6.0",
-  "after_dependencies": [
-    "frontend"
-  ]
+  "version": "0.6.0"
 }

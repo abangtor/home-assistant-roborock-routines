@@ -86,18 +86,23 @@ of support for HA 2025.12 installations. Installation on a
 real HA instance and retrieval from a real account still require a live smoke
 test; automated tests use mocked network responses, not your credentials.
 
-## Install with HACS
+<!-- ha-marketplace:exclude-start -->
+## Install from Marketplace
 
-1. Open **HACS → menu → Custom repositories**.
+Requires **HA 2026.12+**. Marketplace is built in; do not install HACS.
+
+1. Open **Settings → Marketplace → menu → Custom repositories**.
 2. Add `https://github.com/abangtor/home-assistant-roborock-routines` as an
    **Integration** repository.
-3. Install **Roborock Routines** and restart Home Assistant.
+3. Install **Roborock Routines**. Restart if requested (required for updates).
 4. Go to **Settings → Devices & services → Add integration → Roborock Routines**.
 5. Select the existing official Roborock account to attach to.
 6. Open the vacuum's existing device page and find **Routine configurations**.
 
 Manual installation: copy `custom_components/roborock_routines` into your HA
 `config/custom_components/` directory, restart, then add the integration.
+
+<!-- ha-marketplace:exclude-end -->
 
 No account email, password, token, or copied session is stored in the companion
 config entry. It stores only the selected official config-entry ID. Every GET
@@ -476,3 +481,8 @@ Re-read the app and inspect saved checkpoints before any manual retry. There is
 no automatic post-cleaning or map-restore automation included in this release.
 
 MIT licensed. Not affiliated with Roborock or the Home Assistant project.
+
+## Marketplace and legacy HACS
+
+See [Marketplace compatibility](docs/MARKETPLACE.md) for store migration,
+update behavior, and publishing references.
