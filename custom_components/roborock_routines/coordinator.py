@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -79,6 +80,7 @@ class RoutinesCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any]]]]
         )
         self.source_entry_id = entry.data[CONF_SOURCE_ENTRY_ID]
         self.vacuums = vacuums
+        self.mutation_lock = asyncio.Lock()
 
     async def _async_update_data(self) -> dict[str, list[dict[str, Any]]]:
         source = self.hass.config_entries.async_get_entry(self.source_entry_id)

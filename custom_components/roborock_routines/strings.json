@@ -5,23 +5,122 @@
       "user": {
         "title": "Attach to Roborock",
         "description": "Select your existing official Roborock integration. Its current login is reused; no additional credentials or device controls are created.",
-        "data": {"source_entry_id": "Roborock integration"}
+        "data": {
+          "source_entry_id": "Roborock integration"
+        }
       }
     },
-    "error": {"source_unavailable": "The selected Roborock integration is no longer available."},
+    "error": {
+      "source_unavailable": "The selected Roborock integration is no longer available."
+    },
     "abort": {
       "already_configured": "This Roborock integration already has a companion.",
       "no_available_roborock": "Set up and load the official Roborock integration first. All loaded accounts may already have companions."
     }
   },
-  "entity": {"sensor": {"routine_configurations": {"name": "Routine configurations"}}},
+  "entity": {
+    "sensor": {
+      "routine_configurations": {
+        "name": "Routine configurations"
+      }
+    }
+  },
   "services": {
     "get_routines": {
       "name": "Get routine configurations",
       "description": "Return decoded workflows for an existing vacuum without executing them.",
       "fields": {
-        "device_id": {"name": "Vacuum", "description": "Existing Roborock vacuum device."},
-        "refresh": {"name": "Refresh", "description": "Request a cloud refresh before returning. Requests are debounced for 60 seconds."}
+        "device_id": {
+          "name": "Vacuum",
+          "description": "Existing Roborock vacuum device."
+        },
+        "refresh": {
+          "name": "Refresh",
+          "description": "Request a cloud refresh before returning. Requests are debounced for 60 seconds."
+        }
+      }
+    },
+    "get_home_routines": {
+      "name": "Get home routine configurations",
+      "description": "Read all routines in the authenticated home, without executing them.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum",
+          "description": "Existing HA vacuum device used to select its Roborock account."
+        }
+      }
+    },
+    "get_routine_order": {
+      "name": "Get routine display order",
+      "description": "Read app display order by device, not cleaning execution order.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum",
+          "description": "Existing HA vacuum device used to select its Roborock account."
+        }
+      }
+    },
+    "create_routine": {
+      "name": "Create routine (experimental)",
+      "description": "Preview by default. A confirmed, enabled write creates a disabled workflow; it never executes it. Cloud contract is not live-verified.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum",
+          "description": "Existing HA vacuum device used to select its Roborock account."
+        },
+        "dry_run": {
+          "name": "Preview only",
+          "description": "Default true: perform reads and return the exact proposed request without writing."
+        },
+        "confirm": {
+          "name": "Confirm write",
+          "description": "Required together with dry_run: false and experimental writes enabled in Options."
+        },
+        "name": {
+          "name": "New routine name",
+          "description": "Must not match an existing routine name on this vacuum."
+        },
+        "workflow": {
+          "name": "Workflow",
+          "description": "The decoded param object from an export. Only supported cleaning commands, the selected vacuum, and no automatic triggers are allowed."
+        }
+      }
+    },
+    "report_routine_validity": {
+      "name": "Report routine validity (experimental)",
+      "description": "Preview by default. Update client-reported invalid action IDs, not workflow commands. Clearing flags does not repair map references.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum",
+          "description": "Existing HA vacuum device used to select its Roborock account."
+        },
+        "dry_run": {
+          "name": "Preview only",
+          "description": "Default true: perform reads and return the exact proposed request without writing."
+        },
+        "confirm": {
+          "name": "Confirm write",
+          "description": "Required together with dry_run: false and experimental writes enabled in Options."
+        },
+        "routine_id": {
+          "name": "Routine ID",
+          "description": "A routine currently belonging to this vacuum."
+        },
+        "invalid_action_ids": {
+          "name": "Invalid action IDs",
+          "description": "Explicit list of action IDs from this workflow. An empty list clears reported flags; it does not repair the routine."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Experimental routine writes",
+        "description": "Read actions always remain available. Enable writes only after saving routine exports and reviewing a dry-run preview. Cloud creation and validity persistence are not live-verified. Each mutation also requires dry_run: false and confirm: true.",
+        "data": {
+          "allow_experimental_writes": "Allow experimental routine writes"
+        }
       }
     }
   }

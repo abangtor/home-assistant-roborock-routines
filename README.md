@@ -1,6 +1,6 @@
 # Roborock Routines for Home Assistant
 
-A read-only **balcony on the official Roborock integration**: see the complete
+A **balcony on the official Roborock integration**, read-only by default: see the complete
 configuration of your Roborock app routines without replacing Core, logging in
 again, or starting a cleaning job.
 
@@ -14,9 +14,10 @@ again, or starting a cleaning job.
 - Hourly cloud refreshes, plus explicit refresh requests (debounced for 60 seconds).
 - Multiple official Roborock accounts, with one companion entry per account.
 
-There are **no execute, edit, delete, backup, or restore actions**. The official
-integration and its existing routine buttons remain untouched. This integration
-is an inspection/export tool, not a cleaning sequence runner.
+The official integration and its existing routine buttons remain untouched.
+There are **no execute, delete, backup, or restore actions** and no automatic map
+repair. Version 0.2 adds optional, experimental **creation** and **validity-report**
+writes, disabled by default. This is not a cleaning sequence runner.
 
 ## Why a companion is necessary
 
@@ -144,7 +145,8 @@ The companion does not log raw cloud payloads or credentials.
 
 These are **the original app configurations**, including the IDs referenced by
 the app. This integration does not rewrite room IDs after a restore, repair
-invalid app routines, or run commands from a workflow. Use your own current
+invalid app routines, or run commands from a workflow. Validity-report writes only
+change reported metadata; they are not a map or routine repair mechanism. Use your own current
 room-name-to-ID mapping when translating an export into HA-managed cleaning
 sequences. The original action order is preserved, but the API's internal
 workflow flags are not a documented execution contract.
@@ -174,5 +176,110 @@ response action. Cloud and source integration boundaries are mocked.
 - [python-roborock scenes API](https://github.com/Python-roborock/python-roborock/blob/v7.26.1/roborock/web_api/scenes.py)
 - [Full workflow fixture (`HOME_DATA_SCENES_RAW`)](https://github.com/Python-roborock/python-roborock/blob/v7.26.1/tests/mock_data.py)
 - [Library model and unknown-field filtering](https://github.com/Python-roborock/python-roborock/blob/v7.26.1/roborock/data/containers.py)
+
+## Additional actions (0.2)
+
+All actions return response data. Use `response_variable` in scripts. The existing
+`get_routines` action and device-linked sensors are unchanged.
+
+| Action | Purpose | Cloud endpoint |
+| --- | --- | --- |
+| `roborock_routines.get_home_routines` | Decode all routines in the authenticated home | `GET /user/scene/home/{home_id}` |
+| `roborock_routines.get_routine_order` | App display order grouped by device | `GET /user/scene/order?homeId=...` |
+| `roborock_routines.create_routine` | Preview/create a new disabled workflow | `POST /v2/user/scene` |
+| `roborock_routines.report_routine_validity` | Preview/report `extra.invalidActions` | `PUT /user/scene/validity` |
+
+Both home reads take only `device_id` (an existing HA vacuum device). The companion
+resolves the home via the official account's `get_home_data_v3` call; no user-supplied
+home ID or arbitrary endpoint is accepted. Home inventory can contain routines
+for **other devices in the same home**. Display order is not cleaning-step order.
+Validity metadata remains available in each exported routine's original `extra`
+field (possibly itself a JSON string).
+
+### Experimental writes: safeguards and limitations
+
+These are reverse-engineered cloud interfaces. The local app-compatible server
+implements creation, but **creation's real-cloud contract has not been verified
+on this account**. A contributor replayed a validity report successfully to the
+real cloud, but **cloud persistence was not verified**. Automated tests verify
+our payloads, signing and gates with mocked responses, not cloud behaviour.
+
+1. Export your existing routines and save the response privately before writing.
+2. Use a disposable test routine. Both write actions require an **HA administrator**
+   for user-originated calls (HA's standard admin-service rules still allow
+   automations with no user context).
+3. Run a preview with the default `dry_run: true`; no writes occur, but fresh cloud
+   reads are used to check membership and duplicate names. Save the preview,
+   including `previous_routine` for a validity report.
+4. To permit a real write, open **Settings → Devices & services → Roborock Routines
+   → Configure/Options → Allow experimental routine writes**. It is off for every
+   entry until enabled. No reinstall or entry recreation is needed.
+5. An actual mutation additionally requires **both** `dry_run: false` and
+   `confirm: true` on that invocation. Confirmation is an explicit service field,
+   not a browser popup. No writes run at startup, on polling, or when enabling Options.
+6. A success response means **accepted**, not repaired, persisted, or executed.
+   Responses include `persistence_verified: false`. Read back in the app/export.
+
+Writes are serialized per account and are **never automatically retried**.
+A timeout or unreadable response can mean the write succeeded: inspect the app
+before retrying, especially creation, which could otherwise duplicate a routine.
+Creation checks fresh names on the selected vacuum but is not a cloud-side
+idempotency guarantee. There is no ETag/atomic conflict protection; the app could
+change a routine between a preflight read and a write. Post-write reads are not
+chained automatically, so a subsequent read failure cannot obscure write acceptance.
+Existing sensors refresh on their normal schedule or a requested refresh.
+Core may need its Roborock integration reloaded to discover a newly created
+routine as a start button; the companion never triggers that reload itself.
+
+No local export file is written automatically. Preview/response snapshots are
+not durable backups: save them yourself before confirmation. This integration
+intentionally has no delete/undo endpoint; creation must be undone in the Roborock
+app. Previous validity flags can be resubmitted, but clearing flags cannot fix
+invalid room/map/task references and the app may report them invalid again.
+
+### Preview creating a routine
+
+Supply the **decoded `param` object** from an export as `workflow`, not the entire
+routine record. Nested command parameters are re-encoded to the API's JSON-string
+format. Only `do_scenes_app_start`, `do_scenes_segments`, and `do_scenes_zones`
+commands inside sequential/parallel action groups are accepted. Cross-device
+steps and automatic triggers are rejected. Missing command `entityId` is filled
+with the selected vacuum's DUID. The request always uses `enabled: false`; check
+its actual state in the app before enabling it there.
+
+```yaml
+action: roborock_routines.create_routine
+data:
+  device_id: YOUR_HA_VACUUM_DEVICE_ID
+  name: Disposable test routine
+  workflow: "{{ exported_routines.routines[0].param }}"
+  dry_run: true
+response_variable: creation_preview
+```
+
+Room IDs are **not automatically remapped**. Use your existing room-name mapping
+to prepare the workflow before previewing/submitting it.
+
+### Preview clearing a validity report
+
+```yaml
+action: roborock_routines.report_routine_validity
+data:
+  device_id: YOUR_HA_VACUUM_DEVICE_ID
+  routine_id: 123
+  invalid_action_ids: []
+  dry_run: true
+response_variable: validity_preview
+```
+
+To report invalid steps rather than clear them, supply their **action IDs**, not
+room IDs or list positions. Unknown/duplicate action IDs and routines not found
+in a fresh read of the selected vacuum are rejected. Other `extra` fields are
+preserved, and the write does not include action commands or workflow parameters.
+
+Endpoint evidence:
+- [Validity reports and real-cloud replay limits](https://github.com/Python-roborock/local_roborock_server/pull/154)
+- [App-compatible creation handler](https://github.com/Python-roborock/local_roborock_server/blob/main/src/roborock_local_server/bundled_backend/https_server/routes/v2/user/scene.py)
+- [Home inventory and order routes](https://github.com/Python-roborock/local_roborock_server/tree/main/src/roborock_local_server/bundled_backend/https_server/routes/user/scene)
 
 MIT licensed. Not affiliated with Roborock or the Home Assistant project.

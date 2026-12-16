@@ -7,15 +7,21 @@ from typing import Any
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import CONF_SOURCE_ENTRY_ID, DOMAIN, SOURCE_DOMAIN
+from .const import CONF_ALLOW_WRITES, CONF_SOURCE_ENTRY_ID, DOMAIN, SOURCE_DOMAIN
 
 
 class RoborockRoutinesConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Configure one companion per official Roborock account."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return RoborockRoutinesOptionsFlow()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None):
         configured = {entry.data[CONF_SOURCE_ENTRY_ID] for entry in self._async_current_entries()}
@@ -54,4 +60,25 @@ class RoborockRoutinesConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+        )
+
+
+class RoborockRoutinesOptionsFlow(config_entries.OptionsFlow):
+    """Existing and new entries remain read-only unless explicitly enabled."""
+
+    async def async_step_init(self, user_input=None):
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self.config_entry.options, **user_input}
+            )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        CONF_ALLOW_WRITES,
+                        default=self.config_entry.options.get(CONF_ALLOW_WRITES, False),
+                    ): bool
+                }
+            ),
         )

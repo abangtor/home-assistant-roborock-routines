@@ -47,3 +47,17 @@ async def test_prevent_duplicate_account(hass, source, entry):
 async def test_source_disappeared(hass, source):
     result = await flow(hass, source).async_step_user({"source_entry_id": "missing"})
     assert result["errors"] == {"base": "source_unavailable"}
+
+
+async def test_options_default_writes_off_and_preserve_existing_options(hass, entry):
+    from custom_components.roborock_routines.config_flow import RoborockRoutinesOptionsFlow
+
+    entry.options = {"unrelated_future_option": 42}
+    hass.config_entries.async_get_known_entry.return_value = entry
+    instance = RoborockRoutinesOptionsFlow()
+    instance.hass = hass
+    instance.handler = entry.entry_id
+    form = await instance.async_step_init()
+    assert form["data_schema"]({}) == {"allow_experimental_writes": False}
+    result = await instance.async_step_init({"allow_experimental_writes": True})
+    assert result["data"] == {"unrelated_future_option": 42, "allow_experimental_writes": True}

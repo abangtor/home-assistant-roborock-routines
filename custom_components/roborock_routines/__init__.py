@@ -1,4 +1,4 @@
-"""A read-only balcony on the official Roborock integration."""
+"""A balcony on the official Roborock integration with opt-in experimental writes."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from .api import RoutineDataError
 from .const import CONF_SOURCE_ENTRY_ID, DOMAIN, SERVICE_GET_ROUTINES, SOURCE_DOMAIN
 from .coordinator import RoutinesCoordinator, discover_vacuums
+from .services import async_setup_services
 
 PLATFORMS = [Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -58,6 +59,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         ),
         supports_response=SupportsResponse.ONLY,
     )
+    async_setup_services(hass)
     return True
 
 

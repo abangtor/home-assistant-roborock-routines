@@ -11,3 +11,71 @@ get_routines:
       default: false
       selector:
         boolean:
+get_home_routines:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: roborock
+          entity:
+            domain: vacuum
+get_routine_order:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: roborock
+          entity:
+            domain: vacuum
+create_routine:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: roborock
+          entity:
+            domain: vacuum
+    name:
+      required: true
+      selector:
+        text:
+    workflow:
+      required: true
+      selector:
+        object:
+    dry_run:
+      default: true
+      selector:
+        boolean:
+    confirm:
+      default: false
+      selector:
+        boolean:
+report_routine_validity:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: roborock
+          entity:
+            domain: vacuum
+    routine_id:
+      required: true
+      selector:
+        text:
+    invalid_action_ids:
+      required: true
+      selector:
+        object:
+    dry_run:
+      default: true
+      selector:
+        boolean:
+    confirm:
+      default: false
+      selector:
+        boolean:

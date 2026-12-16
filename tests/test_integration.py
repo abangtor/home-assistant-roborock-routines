@@ -181,7 +181,13 @@ async def test_response_service_is_read_only_and_returns_independent_copy(hass, 
     assert result["routines"] == ROUTINES
     result["routines"].clear()
     assert coordinator.data["duid-1"] == ROUTINES
-    assert set(hass.services.async_services()["roborock_routines"]) == {"get_routines"}
+    assert set(hass.services.async_services()["roborock_routines"]) == {
+        "get_routines",
+        "get_home_routines",
+        "get_routine_order",
+        "create_routine",
+        "report_routine_validity",
+    }
 
 
 async def test_response_service_refreshes_when_requested(hass, source, entry):
