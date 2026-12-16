@@ -187,6 +187,9 @@ async def test_response_service_is_read_only_and_returns_independent_copy(hass, 
         "get_routine_order",
         "create_routine",
         "report_routine_validity",
+        "backup_routines",
+        "get_routine_backups",
+        "restore_routines",
     }
 
 

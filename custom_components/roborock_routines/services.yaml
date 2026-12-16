@@ -10,7 +10,7 @@ get_routines:
     refresh:
       default: false
       selector:
-        boolean:
+        boolean: null
 get_home_routines:
   fields:
     device_id:
@@ -41,19 +41,19 @@ create_routine:
     name:
       required: true
       selector:
-        text:
+        text: null
     workflow:
       required: true
       selector:
-        object:
+        object: null
     dry_run:
       default: true
       selector:
-        boolean:
+        boolean: null
     confirm:
       default: false
       selector:
-        boolean:
+        boolean: null
 report_routine_validity:
   fields:
     device_id:
@@ -66,16 +66,62 @@ report_routine_validity:
     routine_id:
       required: true
       selector:
-        text:
+        text: null
     invalid_action_ids:
       required: true
       selector:
-        object:
+        object: null
     dry_run:
       default: true
       selector:
-        boolean:
+        boolean: null
     confirm:
       default: false
       selector:
-        boolean:
+        boolean: null
+backup_routines:
+  fields:
+    device_id: &id001
+      required: true
+      selector:
+        device:
+          integration: roborock
+          entity:
+            domain: vacuum
+    zone_ranges:
+      selector:
+        object: {}
+get_routine_backups:
+  fields:
+    device_id: *id001
+    backup_id:
+      selector:
+        text: {}
+restore_routines:
+  fields:
+    device_id: *id001
+    backup_id:
+      required: true
+      selector:
+        text: {}
+    routine_ids:
+      selector:
+        object: {}
+    room_mapping:
+      selector:
+        object: {}
+    zone_ranges:
+      selector:
+        object: {}
+    dry_run:
+      default: true
+      selector:
+        boolean: {}
+    confirm:
+      default: false
+      selector:
+        boolean: {}
+    clear_invalid_flags:
+      default: false
+      selector:
+        boolean: {}

@@ -4,7 +4,6 @@ from copy import deepcopy
 
 import voluptuous as vol
 from aiohttp import ClientError
-from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
@@ -23,7 +22,8 @@ from .api import (
     prepare_creation,
     prepare_validity_report,
 )
-from .const import CONF_ALLOW_WRITES, DOMAIN, SOURCE_DOMAIN
+from .const import CONF_ALLOW_WRITES, DOMAIN
+from .context import resolve_device
 
 
 def _positive_id(value):
@@ -44,22 +44,7 @@ def async_setup_services(hass):
     """Keep experimental endpoints separate from the backwards-compatible read action."""
 
     def resolve(device_id):
-        for entry in hass.config_entries.async_entries(DOMAIN):
-            if entry.state is not ConfigEntryState.LOADED:
-                continue
-            for vacuum in entry.runtime_data.vacuums:
-                if vacuum.device_id == device_id:
-                    source = hass.config_entries.async_get_entry(entry.runtime_data.source_entry_id)
-                    if (
-                        source is None
-                        or source.domain != SOURCE_DOMAIN
-                        or source.state is not ConfigEntryState.LOADED
-                    ):
-                        raise ServiceValidationError(
-                            "The official Roborock integration is not loaded"
-                        )
-                    return entry, source, vacuum
-        raise ServiceValidationError("No loaded companion owns this vacuum")
+        return resolve_device(hass, device_id)
 
     async def handle_read(call):
         entry, source, vacuum = resolve(call.data["device_id"])

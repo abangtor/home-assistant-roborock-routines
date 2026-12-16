@@ -1,0 +1,374 @@
+"""Private local snapshots and two-phase, non-cleaning restoration of existing routines."""
+
+import asyncio
+from copy import deepcopy
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import voluptuous as vol
+from aiohttp import ClientError
+from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.storage import Store
+from roborock.exceptions import RoborockException
+
+from .api import (
+    RoutineDataError,
+    async_get_raw_routines,
+    async_request,
+    prepare_validity_report,
+)
+from .const import CONF_ALLOW_WRITES, DOMAIN
+from .context import resolve_device
+from .restore import apply_task_response, build_plan, encoded_workflow
+
+
+def _routine_id(value):
+    if type(value) is not int or value <= 0:
+        raise vol.Invalid("Routine IDs must be positive integers")
+    return value
+
+
+def _properties(source, duid):
+    values = getattr(getattr(source, "runtime_data", None), "values", None)
+    if not callable(values):
+        raise RoutineDataError("Official Roborock runtime is not ready")
+    matches = [
+        item.properties_api
+        for item in values()
+        if getattr(item, "duid", None) == duid and hasattr(item, "properties_api")
+    ]
+    if len(matches) != 1:
+        raise RoutineDataError("Cannot uniquely resolve the official vacuum runtime")
+    return matches[0]
+
+
+async def _refresh_map(properties):
+    await properties.status.refresh()
+    await properties.rooms.refresh()
+    flag = properties.maps.current_map
+    if type(flag) is not int:
+        raise RoutineDataError("Current map is unknown")
+    rooms = {
+        item.segment_id: item.raw_name for item in properties.rooms.rooms or [] if item.raw_name
+    }
+    if len(set(rooms.values())) != len(rooms):
+        raise RoutineDataError("Current room names are ambiguous")
+    return flag, rooms
+
+
+async def _require_idle(properties, map_flag):
+    await properties.status.refresh()
+    status = properties.status
+    if (
+        status.state != 8
+        or status.in_cleaning != 0
+        or status.in_returning != 0
+        or properties.maps.current_map != map_flag
+    ):
+        raise RoutineDataError(
+            "Restore requires the matching map, docked vacuum and completed cleaning"
+        )
+
+
+def _store(hass, entry, vacuum):
+    coordinator = entry.runtime_data
+    if not hasattr(coordinator, "restore_stores"):
+        coordinator.restore_stores = {}
+    if vacuum.duid not in coordinator.restore_stores:
+        coordinator.restore_stores[vacuum.duid] = Store(
+            hass,
+            1,
+            f"{DOMAIN}.{entry.entry_id}.{vacuum.duid}.routine_backups",
+            private=True,
+            atomic_writes=True,
+        )
+    return coordinator.restore_stores[vacuum.duid]
+
+
+def _snapshot(routines, duid, flag, rooms, zone_ranges):
+    return {
+        "version": 1,
+        "backup_id": uuid4().hex,
+        "created_at": datetime.now(UTC).isoformat(),
+        "duid": duid,
+        "map_flag": flag,
+        "rooms": {str(k): v for k, v in rooms.items()},
+        "zone_ranges": deepcopy(zone_ranges),
+        "routines": deepcopy(routines),
+    }
+
+
+def async_setup_restore_services(hass):
+    async def handle(call):
+        entry, source, vacuum = resolve_device(
+            hass,
+            call.data["device_id"],
+            allow_source_unloaded=call.service == "get_routine_backups",
+        )
+        coordinator = entry.runtime_data
+        store = _store(hass, entry, vacuum)
+        try:
+            async with coordinator.mutation_lock:
+                archive = await store.async_load() or {"backups": {}, "jobs": {}}
+                if call.service == "get_routine_backups":
+                    backup_id = call.data.get("backup_id")
+                    if backup_id:
+                        if backup_id not in archive["backups"]:
+                            raise RoutineDataError("Unknown backup ID")
+                        return {"backup": deepcopy(archive["backups"][backup_id])}
+                    return {
+                        "backups": [
+                            {
+                                "backup_id": k,
+                                "created_at": v["created_at"],
+                                "routine_names": [r["name"] for r in v["routines"]],
+                                "map_flag": v["map_flag"],
+                            }
+                            for k, v in archive["backups"].items()
+                        ],
+                        "jobs": deepcopy(archive["jobs"]),
+                    }
+
+                is_restore = call.service == "restore_routines"
+                actual = is_restore and not call.data["dry_run"]
+                if actual and (
+                    not entry.options.get(CONF_ALLOW_WRITES, False) or not call.data["confirm"]
+                ):
+                    raise RoutineDataError(
+                        "Enable experimental writes in Options and set confirm: true"
+                    )
+                properties = _properties(source, vacuum.duid)
+                flag, rooms = await _refresh_map(properties)
+                session = async_get_clientsession(hass)
+                current = await async_get_raw_routines(session, dict(source.data), vacuum.duid)
+                if not is_restore:
+                    snapshot = _snapshot(
+                        current, vacuum.duid, flag, rooms, call.data["zone_ranges"]
+                    )
+                    archive["backups"][snapshot["backup_id"]] = snapshot
+                    await store.async_save(archive)
+                    return {
+                        "backup": snapshot,
+                        "cloud_modified": False,
+                        "note": (
+                            "Task-ID-only zones need original rectangle coordinates before restore"
+                        ),
+                    }
+                saved = deepcopy(archive["backups"].get(call.data["backup_id"]))
+                if saved is None:
+                    raise RoutineDataError("Unknown backup ID")
+                selected = call.data.get("routine_ids")
+                if selected is not None:
+                    if not selected or len(set(selected)) != len(selected):
+                        raise RoutineDataError("Choose a nonempty list of unique routine IDs")
+                    if not set(selected).issubset({r["id"] for r in saved["routines"]}):
+                        raise RoutineDataError("Selected routine is not in this backup")
+                    saved["routines"] = [r for r in saved["routines"] if r["id"] in selected]
+                plan = build_plan(
+                    saved,
+                    current,
+                    rooms,
+                    flag,
+                    vacuum.duid,
+                    call.data["room_mapping"],
+                    call.data["zone_ranges"],
+                )
+                if (
+                    properties.status.state != 8
+                    or properties.status.in_cleaning != 0
+                    or properties.status.in_returning != 0
+                ):
+                    plan["ready"] = False
+                    plan["blockers"].append(
+                        {"reason": "Vacuum must be docked with cleaning completed"}
+                    )
+                if call.data["dry_run"]:
+                    return {
+                        "dry_run": True,
+                        "plan": plan,
+                        "cloud_modified": False,
+                        "robot_tasks_modified": False,
+                    }
+                if not plan["ready"]:
+                    return {
+                        "dry_run": False,
+                        "plan": plan,
+                        "cloud_modified": False,
+                        "robot_tasks_modified": False,
+                        "status": "blocked_before_writes",
+                    }
+                recovery = _snapshot(current, vacuum.duid, flag, rooms, {})
+                archive["backups"][recovery["backup_id"]] = recovery
+                job_id = uuid4().hex
+                job = {
+                    "job_id": job_id,
+                    "status": "in_progress",
+                    "recovery_backup_id": recovery["backup_id"],
+                    "source_backup_id": saved["backup_id"],
+                    "completed": [],
+                    "pending_operation": None,
+                }
+                archive["jobs"][job_id] = job
+                await store.async_save(archive)  # Mandatory durable recovery point BEFORE writes.
+
+                def check_context():
+                    live_entry, live_source, _ = resolve_device(hass, vacuum.device_id)
+                    if (
+                        live_entry is not entry
+                        or live_source is not source
+                        or entry.runtime_data is not coordinator
+                        or not entry.options.get(CONF_ALLOW_WRITES, False)
+                        or _properties(source, vacuum.duid) is not properties
+                    ):
+                        raise RoutineDataError(
+                            "Integration/account or write permission changed during restore"
+                        )
+
+                try:
+                    for item in plan["routines"]:
+                        for task in item["tasks"]:
+                            await _require_idle(properties, flag)
+                            check_context()
+                            job["pending_operation"] = {
+                                "routine_id": item["routine_id"],
+                                "task": deepcopy(task),
+                            }
+                            await store.async_save(archive)
+                            # These two methods register saved tasks; they do NOT clean.
+                            if task["command"] not in ("set_scenes_segments", "set_scenes_zones"):
+                                raise RoutineDataError("Unsupported saved-task command")
+                            async with asyncio.timeout(30):
+                                result = await properties.command.send(
+                                    task["command"], params=task["params"]
+                                )
+                            apply_task_response(item, task, result, flag)
+                            job["completed"].append(
+                                {
+                                    "routine_id": item["routine_id"],
+                                    "task": deepcopy(task),
+                                    "acknowledgement": deepcopy(result),
+                                }
+                            )
+                            job["pending_operation"] = None
+                            await store.async_save(archive)
+                        await _require_idle(properties, flag)
+                        check_context()
+                        # Refuse concurrent app edits before updating this existing routine.
+                        fresh = await async_get_raw_routines(
+                            session, dict(source.data), vacuum.duid
+                        )
+                        live = [r for r in fresh if r["id"] == item["routine_id"]]
+                        if len(live) != 1 or live[0] != item["previous_routine"]:
+                            raise RoutineDataError(
+                                "Routine changed in the app during restore; stopped"
+                            )
+                        await _require_idle(properties, flag)
+                        check_context()
+                        job["pending_operation"] = {
+                            "routine_id": item["routine_id"],
+                            "cloud_param_update": True,
+                        }
+                        await store.async_save(archive)
+                        await async_request(
+                            session,
+                            dict(source.data),
+                            "put",
+                            f"/user/scene/{item['routine_id']}/param",
+                            body=encoded_workflow(item["workflow"]),
+                        )
+                        job["completed"].append(
+                            {"routine_id": item["routine_id"], "cloud_param_acknowledged": True}
+                        )
+                        await store.async_save(archive)
+                        readback = await async_get_raw_routines(
+                            session, dict(source.data), vacuum.duid
+                        )
+                        restored = [r for r in readback if r["id"] == item["routine_id"]]
+                        if (
+                            len(restored) != 1
+                            or restored[0]["param"] != item["workflow"]
+                            or restored[0].get("enabled") != item["previous_routine"].get("enabled")
+                        ):
+                            raise RoutineDataError(
+                                "Cloud workflow or enablement read-back mismatch; stopped"
+                            )
+                        job["pending_operation"] = None
+                        if call.data["clear_invalid_flags"]:
+                            check_context()
+                            job["pending_operation"] = {
+                                "routine_id": item["routine_id"],
+                                "validity_report": True,
+                            }
+                            await store.async_save(archive)
+                            await async_request(
+                                session,
+                                dict(source.data),
+                                "put",
+                                "/user/scene/validity",
+                                body=prepare_validity_report(restored[0], []),
+                            )
+                            job["completed"].append(
+                                {
+                                    "routine_id": item["routine_id"],
+                                    "validity_report_acknowledged": True,
+                                }
+                            )
+                            job["pending_operation"] = None
+                        await store.async_save(archive)
+                    job["status"] = "workflow_restore_verified"
+                    await store.async_save(archive)
+                    return {
+                        "job": deepcopy(job),
+                        "workflow_verified": True,
+                        "execution_tested": False,
+                        "enable_request_sent": False,
+                        "validity_persistence_verified": False,
+                    }
+                except Exception:
+                    # Writes are not transactional. Preserve partial progress, do not
+                    # erase task registrations or blindly retry on a lost response.
+                    job["status"] = "partial_or_unknown_do_not_retry_blindly"
+                    await store.async_save(archive)
+                    raise HomeAssistantError(
+                        f"Restore stopped; inspect job {job_id} "
+                        f"and recovery backup {recovery['backup_id']} "
+                        "before any retry. Some saved-task or cloud writes may have succeeded."
+                    ) from None
+        except OSError as err:
+            raise HomeAssistantError(
+                "Local backup/checkpoint storage failed; restore stopped. "
+                "Inspect saved jobs before retrying."
+            ) from err
+        except RoutineDataError as err:
+            raise ServiceValidationError(str(err)) from err
+        except (RoborockException, ClientError, TimeoutError) as err:
+            raise HomeAssistantError(
+                "Unable to prepare routine backup/restore; no cleaning was requested"
+            ) from err
+
+    base = {vol.Required("device_id"): cv.string}
+    for name, fields in {
+        "backup_routines": {vol.Optional("zone_ranges", default=dict): dict},
+        "get_routine_backups": {vol.Optional("backup_id"): cv.string},
+        "restore_routines": {
+            vol.Required("backup_id"): cv.string,
+            vol.Optional("routine_ids"): [_routine_id],
+            vol.Optional("room_mapping", default=dict): dict,
+            vol.Optional("zone_ranges", default=dict): dict,
+            vol.Optional("dry_run", default=True): cv.boolean,
+            vol.Optional("confirm", default=False): cv.boolean,
+            vol.Optional("clear_invalid_flags", default=False): cv.boolean,
+        },
+    }.items():
+        async_register_admin_service(
+            hass,
+            DOMAIN,
+            name,
+            handle,
+            schema=vol.Schema({**base, **fields}),
+            supports_response=SupportsResponse.ONLY,
+        )

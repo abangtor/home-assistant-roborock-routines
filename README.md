@@ -15,9 +15,10 @@ again, or starting a cleaning job.
 - Multiple official Roborock accounts, with one companion entry per account.
 
 The official integration and its existing routine buttons remain untouched.
-There are **no execute, delete, backup, or restore actions** and no automatic map
-repair. Version 0.2 adds optional, experimental **creation** and **validity-report**
-writes, disabled by default. This is not a cleaning sequence runner.
+There are **no execute, delete, map-backup, or map-restore actions**, and no
+cleaning-sequence runner. Version 0.2 adds experimental creation/validity writes;
+version 0.3 adds local routine backups and a guarded two-phase routine restore.
+All cloud/device writes remain disabled by default.
 
 ## Why a companion is necessary
 
@@ -143,12 +144,13 @@ The companion does not log raw cloud payloads or credentials.
 
 ## Room mappings and map restoration
 
-These are **the original app configurations**, including the IDs referenced by
-the app. This integration does not rewrite room IDs after a restore, repair
-invalid app routines, or run commands from a workflow. Validity-report writes only
-change reported metadata; they are not a map or routine repair mechanism. Use your own current
-room-name-to-ID mapping when translating an export into HA-managed cleaning
-sequences. The original action order is preserved, but the API's internal
+The read actions return **the original app configurations**, including the IDs
+referenced by the app; reading does not remap or repair them. Validity-report
+writes only change reported metadata and are not themselves a repair mechanism.
+Version 0.3 adds a separate, explicit two-phase restore action that can recreate
+saved task references and map saved room names to current IDs. See its safeguards
+and geometry requirements below. Your own room-name-to-ID mapping can also be
+supplied, or reused when translating exports into HA-managed cleaning sequences. The original action order is preserved, but the API's internal
 workflow flags are not a documented execution contract.
 
 New vacuum added to an existing account? Reload this companion after the
@@ -231,9 +233,9 @@ Existing sensors refresh on their normal schedule or a requested refresh.
 Core may need its Roborock integration reloaded to discover a newly created
 routine as a start button; the companion never triggers that reload itself.
 
-No local export file is written automatically. Preview/response snapshots are
+For the v0.2 create/report actions, no local export file is written automatically. Preview/response snapshots are
 not durable backups: save them yourself before confirmation. This integration
-intentionally has no delete/undo endpoint; creation must be undone in the Roborock
+intentionally has no delete endpoint; creation must be undone in the Roborock
 app. Previous validity flags can be resubmitted, but clearing flags cannot fix
 invalid room/map/task references and the app may report them invalid again.
 
@@ -281,5 +283,137 @@ Endpoint evidence:
 - [Validity reports and real-cloud replay limits](https://github.com/Python-roborock/local_roborock_server/pull/154)
 - [App-compatible creation handler](https://github.com/Python-roborock/local_roborock_server/blob/main/src/roborock_local_server/bundled_backend/https_server/routes/v2/user/scene.py)
 - [Home inventory and order routes](https://github.com/Python-roborock/local_roborock_server/tree/main/src/roborock_local_server/bundled_backend/https_server/routes/user/scene)
+
+## Routine backup and restore (0.3)
+
+Three additional **admin-only** response actions:
+
+- **`roborock_routines.backup_routines`**: fresh cloud workflow snapshot plus
+  current map flag, named-room table, and any supplied `zone_ranges`. Writes only
+  private local HA storage, not robot tasks or cloud routines. Returns the full
+  `backup` including its generated `backup_id`.
+- **`roborock_routines.get_routine_backups`**: list local backup IDs and restore-job
+  checkpoints. Supply `backup_id` to retrieve a complete snapshot for export.
+- **`roborock_routines.restore_routines`**: preview/restore a specified snapshot
+  **into the existing routine IDs**. Does not create replacements or start cleaning.
+
+### Why restoring the cloud JSON alone is insufficient
+
+A room/zone step refers to a `tid` stored on the robot. After a map restore, that
+saved task can be missing even if its cloud definition and room IDs still exist.
+The app's captured two-phase protocol is:
+
+1. Register each room task with **`set_scenes_segments`**, or zone task with
+   **`set_scenes_zones`**. These are saved-task registration commands, **not** the
+   `do_scenes_*` commands that execute cleaning.
+2. Validate the returned `tid`, map flag and room/zone IDs. Substitute only these
+   references into the saved workflow, keeping its settings and group order.
+3. **`PUT /user/scene/{id}/param`** updates the existing cloud workflow. Read it
+   back and compare the decoded workflow and routine enablement.
+
+Whole-house `do_scenes_app_start` steps need no saved task registration. A **Full**
+routine that does **zone → whole-house cleaning** stays in that exact order; its
+whole-house command and settings are not replaced with room cleaning.
+
+**Evidence and limits:** [captured app protocol](https://github.com/DonSidro/LocalRock/issues/144)
+was demonstrated on an a294 vacuum. The companion's restore implementation is
+unit-tested against that contract, **not live-tested on every model or Morvin**.
+An unsupported response fails closed. A successful restore response verifies the
+cloud workflow, **not** a cleaning run. No cleaning test runs automatically.
+
+### Missing zones and invalid-source snapshots
+
+Cloud routine exports normally contain only `tid` / `zid`, **not the rectangular
+coordinates**. Supply the original rectangles once when backing up or restoring:
+
+- `zone_ranges` is an object whose keys are
+  **`routine_id:action_id:data_index:zone_index`**. Both indices are zero-based.
+- Each value is **`[x1, y1, x2, y2]` in map millimetres**, with increasing finite
+  coordinates. Use the original map coordinate frame; coordinates are never
+  invented or transformed. Matching map flags alone cannot prove that a remapped
+  floor has the same coordinate frame.
+- A snapshot stores supplied rectangles so future restores can reuse them.
+- Missing geometry blocks the **entire selected restore before any task write**,
+  not just the affected zone step. You can explicitly select only known-good room
+  routines with `routine_ids`, but Full is never silently reduced to whole-house
+  cleaning by dropping its zone step.
+
+Healthy snapshots map room IDs through **exact, unique saved room names**. Missing
+or ambiguous names fail closed. An optional `room_mapping` object maps old segment
+IDs (string keys) to current numeric IDs, so you can pass the result of your
+existing HA/Jinja mapping rather than replacing that logic. If a snapshot was
+captured with an invalid room-action report, restore requires an explicit mapping
+for that action instead of assuming its current room names were historically correct.
+Per-room/zone **Customize** payloads (`new_segments` / `new_zones`) are deliberately
+blocked until their remapping contract is verified.
+
+### Example flow
+
+Back up **before** restoring/changing the map, while the routine references are
+still healthy. Save the returned backup ID and export the snapshot privately.
+Zone routines need original rectangle data as described above.
+
+```yaml
+action: roborock_routines.backup_routines
+data:
+  device_id: YOUR_HA_VACUUM_DEVICE_ID
+response_variable: saved_routines
+```
+
+After a separately managed map restore, preview the routine restore:
+
+```yaml
+action: roborock_routines.restore_routines
+data:
+  device_id: YOUR_HA_VACUUM_DEVICE_ID
+  backup_id: "{{ saved_routines.backup.backup_id }}"
+  dry_run: true
+response_variable: restore_preview
+```
+
+The preview returns `plan.ready`, detailed `plan.blockers`, native task-registration
+requests and proposed workflows. It uses fresh status, room mapping and cloud
+reads, but performs **no task or cloud writes**. A snapshot taken after references
+are already invalid is still useful for recovery, but cannot recreate missing
+zone geometry or prove the original room-name assignment.
+
+After checking a **ready** preview, an actual restore requires the existing
+**Allow experimental routine writes** option and **both** `dry_run: false` and
+`confirm: true`. The selected map must match the backup and Morvin must be docked
+with cleaning complete. These are rechecked during the restore. Maps are never
+switched, backed up, or restored by this integration.
+
+Routine IDs, names, settings, step order, and timer definitions are preserved.
+A live timer configuration that differs from the backup blocks restoration;
+disabled timers are not overwritten with enabled backup timers. There is no
+explicit enable request. Unexpected routine enablement changes on workflow
+read-back stop the job instead of silently proceeding.
+
+`clear_invalid_flags` defaults to **false**. Set it true only to submit an empty
+client-validity report **after** a routine's new workflow is read-back verified.
+This is separate from native task recreation; it is not used as a shortcut for
+repair. Validity-report persistence/side effects still need live verification.
+
+### Partial failures and local recovery
+
+Before any actual restore write, a durable recovery snapshot of the current
+cloud definitions is saved through HA's **Store** API with private file
+permissions and atomic writes. Every pending operation and acknowledgement is
+checkpointed. Backups are not automatically overwritten/pruned; they belong to
+this companion config entry and contain private device/room/routine data, **not**
+credentials. They are not encrypted by this component. Include them in your HA
+backup, and export important snapshots before removing/recreating the companion.
+
+Inspect `get_routine_backups` after an interrupted job. A native-task timeout or
+cloud timeout can mean the operation succeeded. The companion does **not** retry
+or automatically resume/rollback mutations; the underlying official device
+transport remains responsible for its own delivery behaviour. Some task
+registrations may remain on the robot after a partial failure. There is no
+verified cleanup command, so the integration does not guess one.
+
+A recovery snapshot is **not a transactional undo**: restoring old definitions
+cannot magically recover previously missing native tasks or zone coordinates.
+Re-read the app and inspect saved checkpoints before any manual retry. There is
+no automatic post-cleaning or map-restore automation included in this release.
 
 MIT licensed. Not affiliated with Roborock or the Home Assistant project.

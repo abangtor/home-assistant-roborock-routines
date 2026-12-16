@@ -111,6 +111,72 @@
           "description": "Explicit list of action IDs from this workflow. An empty list clears reported flags; it does not repair the routine."
         }
       }
+    },
+    "backup_routines": {
+      "name": "Back up routines locally",
+      "description": "Save a private local snapshot of workflows, current room names, map ID and supplied zone coordinates. Does not change robot tasks or cloud routines.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum",
+          "description": "Existing official Roborock vacuum device."
+        },
+        "zone_ranges": {
+          "name": "Original zone rectangles",
+          "description": "Object keyed routine_id:action_id:data_index:zone_index. Each value is the original [x1,y1,x2,y2] rectangle in map millimetres. No guessing."
+        }
+      }
+    },
+    "get_routine_backups": {
+      "name": "Get local routine backups",
+      "description": "List saved backups and restore-job checkpoints, or retrieve a backup by ID.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum",
+          "description": "Existing official Roborock vacuum device."
+        },
+        "backup_id": {
+          "name": "Backup ID",
+          "description": "Exact ID returned by Back up routines locally."
+        }
+      }
+    },
+    "restore_routines": {
+      "name": "Restore existing routines (experimental)",
+      "description": "Preview by default. Register saved room/zone tasks, update existing workflow IDs, and verify cloud read-back. Never starts cleaning or switches/restores maps.",
+      "fields": {
+        "device_id": {
+          "name": "Vacuum",
+          "description": "Existing official Roborock vacuum device."
+        },
+        "backup_id": {
+          "name": "Backup ID",
+          "description": "Exact ID returned by Back up routines locally."
+        },
+        "routine_ids": {
+          "name": "Routine IDs",
+          "description": "Optional nonempty list of backed-up routine IDs. Omit to plan all routines."
+        },
+        "room_mapping": {
+          "name": "Room mapping",
+          "description": "Optional object mapping old segment IDs (string keys) to current numeric room IDs. Can come from your existing templates."
+        },
+        "zone_ranges": {
+          "name": "Original zone rectangles",
+          "description": "Object keyed routine_id:action_id:data_index:zone_index. Each value is the original [x1,y1,x2,y2] rectangle in map millimetres. No guessing."
+        },
+        "dry_run": {
+          "name": "Preview only",
+          "description": "Default true. Return the plan and blockers without native-task or cloud writes."
+        },
+        "confirm": {
+          "name": "Confirm restore",
+          "description": "Required with dry_run: false and experimental writes enabled in Options."
+        },
+        "clear_invalid_flags": {
+          "name": "Clear reported flags after verification",
+          "description": "Default false. Optionally submit an empty validity report after workflow read-back verifies. Does not enable disabled routines/schedules."
+        }
+      }
     }
   },
   "options": {

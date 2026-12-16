@@ -1,0 +1,228 @@
+"""Durable recovery, no-cleaning RPC whitelist, and partial-failure behaviour."""
+
+from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+
+from custom_components.roborock_routines import async_setup
+from custom_components.roborock_routines.api import decode_routines
+from custom_components.roborock_routines.coordinator import RoutinesCoordinator, VacuumSource
+from tests.test_restore import full_routine, saved_routine, snapshot
+
+
+@pytest.fixture
+async def restore_setup(hass, source, entry):
+    state = {
+        "archive": {"backups": {"saved": snapshot()}, "jobs": {}},
+        "current": [saved_routine()],
+        "events": [],
+    }
+
+    async def load():
+        return deepcopy(state["archive"])
+
+    async def save(value):
+        state["events"].append("save")
+        state["archive"] = deepcopy(value)
+
+    store = SimpleNamespace(
+        async_load=AsyncMock(side_effect=load), async_save=AsyncMock(side_effect=save)
+    )
+
+    async def read(*args):
+        return deepcopy(state["current"])
+
+    async def rpc(command, params):
+        state["events"].append(command)
+        assert len(state["archive"]["backups"]) >= 2  # Recovery was durable first.
+        assert command in ("set_scenes_segments", "set_scenes_zones")
+        return [{"tid": "new", "map_flag": 0, "segs": params["data"][0]["segs"]}]
+
+    async def cloud(session, data, method, path, **kwargs):
+        state["events"].append(path)
+        if path.endswith("/param"):
+            record = deepcopy(state["current"][0])
+            record["param"] = kwargs["body"]
+            state["current"] = decode_routines({"success": True, "result": [record]})
+        return {"success": True, "result": None}
+
+    properties = SimpleNamespace(
+        status=SimpleNamespace(refresh=AsyncMock(), state=8, in_cleaning=0, in_returning=0),
+        maps=SimpleNamespace(current_map=0),
+        rooms=SimpleNamespace(
+            refresh=AsyncMock(), rooms=[SimpleNamespace(segment_id=7, raw_name="Kitchen")]
+        ),
+        command=SimpleNamespace(send=AsyncMock(side_effect=rpc)),
+    )
+    source.runtime_data = {"duid-1": SimpleNamespace(duid="duid-1", properties_api=properties)}
+    entry.runtime_data = RoutinesCoordinator(
+        hass, entry, [VacuumSource("duid-1", "device-1", "Vacuum")]
+    )
+    entry.options = {"allow_experimental_writes": True}
+    hass.config_entries.async_entries.return_value = [entry]
+    hass.config_entries.async_get_entry.return_value = source
+    with (
+        patch("custom_components.roborock_routines.restore_services._store", return_value=store),
+        patch(
+            "custom_components.roborock_routines.restore_services.async_get_clientsession",
+            return_value="session",
+        ),
+        patch(
+            "custom_components.roborock_routines.restore_services.async_get_raw_routines",
+            new_callable=AsyncMock,
+            side_effect=read,
+        ),
+        patch(
+            "custom_components.roborock_routines.restore_services.async_request",
+            new_callable=AsyncMock,
+            side_effect=cloud,
+        ) as request,
+    ):
+        await async_setup(hass, {})
+        yield entry, properties, state, store, request
+
+
+async def call(hass, service="restore_routines", **kwargs):
+    return await hass.services.async_call(
+        "roborock_routines",
+        service,
+        {
+            "device_id": "device-1",
+            **({"backup_id": "saved"} if service == "restore_routines" else {}),
+            **kwargs,
+        },
+        blocking=True,
+        return_response=True,
+    )
+
+
+async def test_default_preview_never_registers_tasks_or_updates_cloud(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    result = await call(hass)
+    assert result["plan"]["ready"] and result["dry_run"]
+    props.command.send.assert_not_called()
+    request.assert_not_called()
+    store.async_save.assert_not_called()
+
+
+async def test_backup_is_private_local_archive_not_a_cloud_change(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    result = await call(hass, "backup_routines")
+    bid = result["backup"]["backup_id"]
+    assert bid in state["archive"]["backups"]
+    assert state["archive"]["backups"][bid]["rooms"] == {"7": "Kitchen"}
+    assert not result["cloud_modified"]
+    props.command.send.assert_not_called()
+    request.assert_not_called()
+    listed = await call(hass, "get_routine_backups")
+    assert len(listed["backups"]) == 2
+
+
+async def test_actual_restore_preserves_id_and_settings_and_records_recovery(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["workflow_verified"] and not result["execution_tested"]
+    assert result["job"]["status"] == "workflow_restore_verified"
+    assert result["job"]["recovery_backup_id"] in state["archive"]["backups"]
+    props.command.send.assert_awaited_once_with(
+        "set_scenes_segments", params={"data": [{"segs": [{"sid": 7}]}]}
+    )
+    request.assert_awaited_once()
+    assert request.await_args.args[2:4] == ("put", "/user/scene/123/param")
+    assert state["current"][0]["id"] == 123
+    assert state["current"][0]["enabled"] is False
+    assert state["events"].index("save") < state["events"].index("set_scenes_segments")
+
+
+async def test_blocked_full_zone_prevents_any_other_task_writes(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    state["archive"]["backups"]["saved"] = snapshot([full_routine()])
+    state["current"] = [full_routine()]
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["status"] == "blocked_before_writes"
+    props.command.send.assert_not_called()
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "options,confirm", [({}, True), ({"allow_experimental_writes": True}, False)]
+)
+async def test_explicit_write_gates(hass, restore_setup, options, confirm):
+    entry, props, state, store, request = restore_setup
+    entry.options = options
+    with pytest.raises(ServiceValidationError):
+        await call(hass, dry_run=False, confirm=confirm)
+    props.command.send.assert_not_called()
+    request.assert_not_called()
+
+
+async def test_busy_vacuum_cannot_register_tasks(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    props.status.in_cleaning = 1
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["status"] == "blocked_before_writes"
+    props.command.send.assert_not_called()
+    request.assert_not_called()
+
+
+async def test_native_timeout_records_pending_operation_and_does_not_retry(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    props.command.send.side_effect = TimeoutError()
+    with pytest.raises(HomeAssistantError, match="before any retry"):
+        await call(hass, dry_run=False, confirm=True)
+    assert props.command.send.await_count == 1
+    request.assert_not_called()
+    job = next(iter(state["archive"]["jobs"].values()))
+    assert job["status"] == "partial_or_unknown_do_not_retry_blindly"
+    assert job["pending_operation"]["task"]["command"] == "set_scenes_segments"
+
+
+async def test_recovery_storage_failure_prevents_all_mutations(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    store.async_save.side_effect = OSError("disk full")
+    with pytest.raises(HomeAssistantError, match="storage failed"):
+        await call(hass, dry_run=False, confirm=True)
+    props.command.send.assert_not_called()
+    request.assert_not_called()
+
+
+async def test_cloud_timeout_stops_before_flags_with_recovery_and_no_retry(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    request.side_effect = TimeoutError()
+    with pytest.raises(HomeAssistantError, match="before any retry"):
+        await call(hass, dry_run=False, confirm=True, clear_invalid_flags=True)
+    assert request.await_count == 1
+    job = next(iter(state["archive"]["jobs"].values()))
+    assert job["pending_operation"]["cloud_param_update"] is True
+    assert job["recovery_backup_id"] in state["archive"]["backups"]
+
+
+async def test_cloud_readback_mismatch_never_clears_flags(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    request.side_effect = None
+    request.return_value = {"success": True, "result": None}
+    with pytest.raises(HomeAssistantError, match="Restore stopped"):
+        await call(hass, dry_run=False, confirm=True, clear_invalid_flags=True)
+    assert request.await_count == 1
+
+
+async def test_flags_are_opt_in_and_only_sent_after_verified_workflow(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    result = await call(hass, dry_run=False, confirm=True, clear_invalid_flags=True)
+    assert result["workflow_verified"]
+    assert [c.args[3] for c in request.await_args_list] == [
+        "/user/scene/123/param",
+        "/user/scene/validity",
+    ]
+    assert not result["validity_persistence_verified"]
+
+
+async def test_local_jobs_remain_readable_when_official_entry_unloaded(hass, restore_setup, source):
+    from homeassistant.config_entries import ConfigEntryState
+
+    source.state = ConfigEntryState.NOT_LOADED
+    result = await call(hass, "get_routine_backups")
+    assert result["backups"][0]["backup_id"] == "saved"
