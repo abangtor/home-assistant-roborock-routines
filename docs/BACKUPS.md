@@ -210,3 +210,22 @@ and pending-operation details. It does **not** mean success; consumers must insp
 `workflow_verified`. The default remains a service exception plus a durable job.
 This field lets scripts report the actual checkpoint instead of an empty `{}`
 when `continue_on_error` suppresses the exception.
+
+
+### Live verification
+
+Version 0.7.2 was live-tested on an original Q Revo using the official integration
+and its existing MQTT channel. An interrupted job had two verified zone workflows
+and a room registration whose acknowledgement timed out. The later inventory read
+confirmed that room task existed. Resume reused those references, skipped the two
+verified routines and the unchanged whole-house-only routine, updated the pending
+room workflow, and repaired the remaining room workflows. Identical Entrance room
+geometry was registered once and shared by its three cleaning stages.
+
+The same job finished as `workflow_restore_verified` with no pending operation.
+Independent cloud/inventory reads verified all six workflows, settings, step order,
+schedules, enabled states, and absence of invalid-action flags. A fresh local
+backup included both known zone rectangles and passed a read-only restore preview.
+No additional map restore, cleaning execution, native-task cleanup or validity
+report was performed during this recovery. This verifies this interrupted-job path
+on one model/account; it does not guarantee transport reliability or other firmware.

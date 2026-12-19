@@ -40,7 +40,8 @@ failure responses, and unresolved-job protection for automation calls too.
 
 See [local backups and service-call examples](docs/BACKUPS.md). Restore repairs
 **existing IDs**; it does not recreate deleted routines, overwrite changed schedules,
-restore the vacuum map, or start cleaning. Nothing new has been deployed to HA.
+restore the vacuum map, or start cleaning. Version 0.7.2 interrupted-job resume was
+live-verified on an original Q Revo; see the backup guide for the tested path and limits.
 
 ## What it adds
 
