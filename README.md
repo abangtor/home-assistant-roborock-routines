@@ -35,6 +35,8 @@ are available as `roborock_routines.backup_routines`, `get_routine_backups` and
 `acknowledge_restore_job` records explicit review after an interrupted restore.
 Version 0.7.1 adds confirmed **Delete backup** / `delete_routine_backup`, protecting
 snapshots referenced by unresolved jobs and preserving recovery-job history.
+Version 0.7.2 adds explicit inventory-verified interrupted-restore resume, structured
+failure responses, and unresolved-job protection for automation calls too.
 
 See [local backups and service-call examples](docs/BACKUPS.md). Restore repairs
 **existing IDs**; it does not recreate deleted routines, overwrite changed schedules,

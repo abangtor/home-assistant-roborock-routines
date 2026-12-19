@@ -713,3 +713,175 @@ async def test_delete_rejects_unknown_backup_and_non_admin(hass, restore_setup):
             return_response=True,
             context=Context(user_id="ordinary"),
         )
+
+
+async def interrupted_room_task(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    props.command.send.side_effect = TimeoutError()
+    with pytest.raises(HomeAssistantError):
+        await call(hass, dry_run=False, confirm=True)
+    jid = next(iter(state["archive"]["jobs"]))
+    props.command.send.reset_mock()
+    request.reset_mock()
+    store.async_save.reset_mock()
+    props.command.send.side_effect = None
+    props.command.send.return_value = [
+        {"tid": "existing-room-task", "map_flag": 0, "segs": [{"sid": 7}]}
+    ]
+    return jid
+
+
+async def test_unresolved_restore_blocks_automation_without_revision(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    jid = await interrupted_room_task(hass, restore_setup)
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["status"] == "blocked_before_writes"
+    assert result["plan"]["blockers"][0]["restore_jobs"] == [jid]
+    props.command.send.assert_not_called()
+    request.assert_not_called()
+    store.async_save.assert_not_called()
+
+
+async def test_resume_preview_reuses_pending_room_task_without_any_write(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    jid = await interrupted_room_task(hass, restore_setup)
+    original = deepcopy(state["archive"])
+    result = await call(hass, resume_job_id=jid)
+    assert result["plan"]["ready"]
+    assert result["plan"]["routines"][0]["tasks"] == []
+    assert len(result["plan"]["resume"]["reused_tasks"]) == 1
+    props.command.send.assert_awaited_once_with("get_scenes_valid_tids")
+    request.assert_not_called()
+    store.async_save.assert_not_called()
+    assert state["archive"] == original
+
+
+async def test_resume_applies_cloud_reference_without_repeating_native_write(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    jid = await interrupted_room_task(hass, restore_setup)
+    backups = set(state["archive"]["backups"])
+    result = await call(hass, resume_job_id=jid, dry_run=False, confirm=True)
+    assert result["workflow_verified"]
+    assert result["job"]["job_id"] == jid
+    assert result["job"]["status"] == "workflow_restore_verified"
+    assert "failure" not in result["job"]
+    assert result["job"]["resume_attempts"][0]["previous_failure"]["phase"] == "native_task_request"
+    assert set(state["archive"]["backups"]) == backups
+    props.command.send.assert_awaited_once_with("get_scenes_valid_tids")
+    assert request.await_count == 1
+    assert (
+        state["current"][0]["param"]["action"]["items"][0]["param"]["params"]["data"][0]["tid"]
+        == "existing-room-task"
+    )
+
+
+async def test_resume_missing_inventory_stays_blocked_without_replaying_write(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    jid = await interrupted_room_task(hass, restore_setup)
+    props.command.send.return_value = []
+    result = await call(hass, resume_job_id=jid, dry_run=False, confirm=True)
+    assert result["status"] == "blocked_before_writes"
+    assert "exactly one" in result["plan"]["blockers"][0]["reason"]
+    request.assert_not_called()
+    store.async_save.assert_not_called()
+
+
+async def test_resume_requires_normal_write_confirmation(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    jid = await interrupted_room_task(hass, restore_setup)
+    with pytest.raises(ServiceValidationError, match="confirm"):
+        await call(hass, resume_job_id=jid, dry_run=False)
+    props.command.send.assert_not_called()
+    request.assert_not_called()
+
+
+async def test_return_failure_details_preserves_error_checkpoint_and_never_retries(
+    hass, restore_setup
+):
+    entry, props, state, store, request = restore_setup
+    props.command.send.side_effect = TimeoutError()
+    result = await call(hass, dry_run=False, confirm=True, return_failure_details=True)
+    assert result["workflow_verified"] is False
+    assert result["job"]["pending_operation"]["task"]["command"] == "set_scenes_segments"
+    assert "timed out" in result["job"]["failure"]["reason"]
+    props.command.send.assert_awaited_once()
+    request.assert_not_called()
+
+
+async def test_resume_skips_finished_zone_and_adopts_room_task_end_to_end(hass, restore_setup):
+    from custom_components.roborock_routines.restore import apply_task_response, build_plan
+
+    entry, props, state, store, request = restore_setup
+    zone = full_routine()
+    zone["id"] = 124
+    zone["name"] = "Full"
+    kitchen = saved_routine()
+    kitchen["enabled"] = True
+    zone["enabled"] = True
+    original = [zone, kitchen]
+    source = snapshot(original)
+    source["zone_ranges"] = {"124:2:0:0": [100, 200, 300, 400]}
+    state["archive"]["backups"]["saved"] = source
+    recovery = snapshot(original)
+    recovery.update(backup_id="recovery", rooms={"7": "Kitchen"})
+    state["archive"]["backups"]["recovery"] = recovery
+    plan = build_plan(source, original, {7: "Kitchen"}, 0, "duid-1")
+    zone_task = deepcopy(plan["routines"][0]["tasks"][0])
+    zone_ack = [{"tid": "zone", "map_flag": 0, "zones": [{"zid": 0}]}]
+    apply_task_response(plan["routines"][0], zone_task, zone_ack, 0)
+    repaired_zone = deepcopy(zone)
+    repaired_zone["param"] = plan["routines"][0]["workflow"]
+    state["current"] = [repaired_zone, deepcopy(kitchen)]
+    state["archive"]["jobs"]["interrupted"] = {
+        "job_id": "interrupted",
+        "status": "partial_or_unknown_do_not_retry_blindly",
+        "source_backup_id": "saved",
+        "recovery_backup_id": "recovery",
+        "completed": [
+            {"routine_id": 124, "task": zone_task, "acknowledgement": zone_ack},
+            {"routine_id": 124, "cloud_param_acknowledged": True},
+        ],
+        "pending_operation": {"routine_id": 123, "task": plan["routines"][1]["tasks"][0]},
+        "failure": {"phase": "native_task_request", "reason": "Request timed out"},
+    }
+    props.command.send.side_effect = None
+    props.command.send.return_value = [
+        *zone_ack,
+        {"tid": "room", "map_flag": 0, "segs": [{"sid": 7}]},
+    ]
+
+    async def cloud(session, data, method, path, **kwargs):
+        assert path == "/user/scene/123/param"  # Full is never rewritten.
+        records = []
+        for record in state["current"]:
+            record = deepcopy(record)
+            if record["id"] == 123:
+                record["param"] = kwargs["body"]
+            records.append(record)
+        state["current"] = decode_routines({"success": True, "result": records})
+        return {"success": True}
+
+    request.side_effect = cloud
+    result = await call(hass, resume_job_id="interrupted", dry_run=False, confirm=True)
+    assert result["workflow_verified"]
+    props.command.send.assert_awaited_once_with("get_scenes_valid_tids")
+    assert request.await_count == 1
+    assert len(result["job"]["completed"]) == 4
+    assert len(result["job"]["resume_attempts"][0]["reused_tasks"]) == 2
+    assert result["job"]["resume_attempts"][0]["skipped_routine_ids"] == [124]
+
+
+async def test_resume_rechecks_skipped_routine_before_success(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    result = await call(hass, dry_run=False, confirm=True)
+    jid = result["job"]["job_id"]
+    job = state["archive"]["jobs"][jid]
+    job["status"] = "partial_or_unknown_do_not_retry_blindly"
+    job["pending_operation"] = {"routine_id": 123, "cloud_param_update": True}
+    props.command.send.side_effect = None
+    props.command.send.return_value = [{"tid": "new", "map_flag": 0, "segs": [{"sid": 7}]}]
+    request.reset_mock()
+    result = await call(hass, resume_job_id=jid, dry_run=False, confirm=True)
+    assert result["workflow_verified"]
+    request.assert_not_called()
+    assert result["job"]["resume_attempts"][0]["skipped_routine_ids"] == [123]

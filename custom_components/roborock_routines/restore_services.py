@@ -25,6 +25,7 @@ from .api import (
 )
 from .const import CONF_ALLOW_WRITES, DOMAIN
 from .context import resolve_device
+from .recovery import inventory_records, prepare_resume
 from .restore import _rectangle, apply_task_response, build_plan, encoded_workflow, workflows_match
 from .revision import management_revision
 from .zone_store import known_ranges, remember_ranges
@@ -262,12 +263,21 @@ def async_setup_restore_services(hass):
                 if saved is None:
                     raise RoutineDataError("Unknown backup ID")
                 token = management_revision(current, flag, rooms)
+                resume_id = call.data.get("resume_job_id")
+                resume_job = None
                 guarded = "expected_revision" in call.data
                 if guarded and call.data["expected_revision"] != token:
                     raise RoutineDataError(
                         "Routines or map/rooms changed; refresh and generate a new restore preview"
                     )
                 selected = call.data.get("routine_ids")
+                if resume_id:
+                    if selected is not None:
+                        raise RoutineDataError("Resume uses the job's original routine selection")
+                    resume_job = archive["jobs"].get(resume_id)
+                    if not resume_job or resume_job.get("source_backup_id") != saved["backup_id"]:
+                        raise RoutineDataError("Resume job does not match the source backup")
+                    selected = resume_job.get("routine_ids")
                 if selected is not None:
                     if not selected or len(set(selected)) != len(selected):
                         raise RoutineDataError("Choose a nonempty list of unique routine IDs")
@@ -283,42 +293,39 @@ def async_setup_restore_services(hass):
                     call.data["room_mapping"],
                     call.data["zone_ranges"],
                 )
-                if guarded:
-                    # New interactive callers opt into stale-preview/job guards.
-                    # Existing map-recovery automation calls retain their contract.
-                    unresolved = [
-                        key
-                        for key, job in archive["jobs"].items()
-                        if job.get("status")
-                        in ("in_progress", "partial_or_unknown_do_not_retry_blindly")
-                    ]
-                    journal = (
-                        await Store(
-                            hass,
-                            1,
-                            f"{DOMAIN}.{entry.entry_id}.{vacuum.duid}.management",
-                            private=True,
-                            atomic_writes=True,
-                        ).async_load()
-                        or {}
+                # Unresolved-job guards apply to automation calls too.
+                unresolved = [
+                    key
+                    for key, job in archive["jobs"].items()
+                    if key != resume_id
+                    and job.get("status") not in ("workflow_restore_verified", "reviewed_by_admin")
+                ]
+                journal = (
+                    await Store(
+                        hass,
+                        1,
+                        f"{DOMAIN}.{entry.entry_id}.{vacuum.duid}.management",
+                        private=True,
+                        atomic_writes=True,
+                    ).async_load()
+                    or {}
+                )
+                pending_management = [
+                    key
+                    for key, job in journal.get("jobs", {}).items()
+                    if job.get("status") in ("in_progress", "partial_or_unknown_do_not_retry")
+                ]
+                if unresolved or pending_management:
+                    plan["ready"] = False
+                    plan["blockers"].append(
+                        {
+                            "reason": (
+                                "Review and acknowledge unresolved recovery jobs before restoring"
+                            ),
+                            "restore_jobs": unresolved,
+                            "management_jobs": pending_management,
+                        }
                     )
-                    pending_management = [
-                        key
-                        for key, job in journal.get("jobs", {}).items()
-                        if job.get("status") in ("in_progress", "partial_or_unknown_do_not_retry")
-                    ]
-                    if unresolved or pending_management:
-                        plan["ready"] = False
-                        plan["blockers"].append(
-                            {
-                                "reason": (
-                                    "Review and acknowledge unresolved recovery jobs "
-                                    "before restoring"
-                                ),
-                                "restore_jobs": unresolved,
-                                "management_jobs": pending_management,
-                            }
-                        )
                 # The app registers saved tasks through MQTT. Reuse Core's
                 # existing MQTT-only channel: no new connection or monkey patch,
                 # and no local attempt that can time out after a successful write.
@@ -339,6 +346,46 @@ def async_setup_restore_services(hass):
                     plan["blockers"].append(
                         {"reason": "Vacuum must be docked with cleaning completed"}
                     )
+                resume_info, resume_cache = None, {}
+                if resume_id:
+                    if call.data["clear_invalid_flags"]:
+                        raise RoutineDataError(
+                            "Resume cannot change selection or send optional validity reports"
+                        )
+                    resume_job = archive["jobs"].get(resume_id)
+                    if not resume_job or resume_job.get("source_backup_id") != saved["backup_id"]:
+                        raise RoutineDataError("Resume job does not match the source backup")
+                    if plan["ready"]:
+                        try:
+                            async with asyncio.timeout(30):
+                                inventory = inventory_records(
+                                    await task_channel.send_command("get_scenes_valid_tids")
+                                )
+                            resume_info, resume_cache = prepare_resume(
+                                plan,
+                                resume_job,
+                                archive["backups"].get(resume_job.get("recovery_backup_id")),
+                                inventory,
+                                rooms,
+                                vacuum.duid,
+                            )
+                            plan["resume"] = resume_info
+                        except (
+                            RoutineDataError,
+                            RoborockException,
+                            TimeoutError,
+                            AttributeError,
+                        ) as err:
+                            plan["ready"] = False
+                            plan["blockers"].append(
+                                {
+                                    "reason": (
+                                        str(err)
+                                        if isinstance(err, RoutineDataError)
+                                        else "Task inventory unavailable; resume blocked"
+                                    )
+                                }
+                            )
                 if call.data["dry_run"]:
                     return {
                         "dry_run": True,
@@ -355,22 +402,46 @@ def async_setup_restore_services(hass):
                         "robot_tasks_modified": False,
                         "status": "blocked_before_writes",
                     }
-                recovery = _snapshot(
-                    current, vacuum.duid, flag, rooms, {}, "Before routine restore"
-                )
-                recovery["kind"] = "pre_restore"
-                archive["backups"][recovery["backup_id"]] = recovery
-                job_id = uuid4().hex
-                job = {
-                    "job_id": job_id,
-                    "status": "in_progress",
-                    "recovery_backup_id": recovery["backup_id"],
-                    "source_backup_id": saved["backup_id"],
-                    "completed": [],
-                    "pending_operation": None,
-                }
-                archive["jobs"][job_id] = job
-                await store.async_save(archive)  # Mandatory durable recovery point BEFORE writes.
+                if resume_job is not None:
+                    job_id = resume_id
+                    job = resume_job
+                    recovery = archive["backups"][job["recovery_backup_id"]]
+                    job.setdefault("resume_attempts", []).append(
+                        {
+                            "started_at": datetime.now(UTC).isoformat(),
+                            "previous_failure": deepcopy(job.get("failure")),
+                            "previous_pending_operation": deepcopy(job.get("pending_operation")),
+                            **deepcopy(resume_info),
+                        }
+                    )
+                    # Persist adopted task acknowledgements before any cloud writes.
+                    for record in resume_info["reused_tasks"]:
+                        if not any(
+                            r.get("routine_id") == record["routine_id"]
+                            and r.get("task") == record["task"]
+                            for r in job["completed"]
+                        ):
+                            job["completed"].append(deepcopy(record))
+                    job["status"] = "in_progress"
+                    job["pending_operation"] = None
+                else:
+                    recovery = _snapshot(
+                        current, vacuum.duid, flag, rooms, {}, "Before routine restore"
+                    )
+                    recovery["kind"] = "pre_restore"
+                    archive["backups"][recovery["backup_id"]] = recovery
+                    job_id = uuid4().hex
+                    job = {
+                        "job_id": job_id,
+                        "status": "in_progress",
+                        "recovery_backup_id": recovery["backup_id"],
+                        "source_backup_id": saved["backup_id"],
+                        "routine_ids": [r["routine_id"] for r in plan["routines"]],
+                        "completed": [],
+                        "pending_operation": None,
+                    }
+                    archive["jobs"][job_id] = job
+                await store.async_save(archive)  # Durable recovery state BEFORE writes.
 
                 def check_context():
                     live_entry, live_source, _ = resolve_device(hass, vacuum.device_id)
@@ -388,8 +459,19 @@ def async_setup_restore_services(hass):
 
                 try:
                     phase = "restore_context"
-                    task_ack_cache = {}
+                    task_ack_cache = deepcopy(resume_cache)
                     for item in plan["routines"]:
+                        if item.get("resume_verified"):
+                            phase = "resume_readback"
+                            await _require_idle(properties, flag)
+                            check_context()
+                            fresh = await async_get_raw_routines(
+                                session, dict(source.data), vacuum.duid
+                            )
+                            live = [r for r in fresh if r["id"] == item["routine_id"]]
+                            if len(live) != 1 or live[0] != item["previous_routine"]:
+                                raise RoutineDataError("Verified routine changed during resume")
+                            continue
                         for task in item["tasks"]:
                             phase = "restore_context"
                             await _require_idle(properties, flag)
@@ -522,7 +604,22 @@ def async_setup_restore_services(hass):
                             )
                             job["pending_operation"] = None
                         await store.async_save(archive)
+                    phase = "final_cloud_readback"
+                    await _require_idle(properties, flag)
+                    check_context()
+                    final = await async_get_raw_routines(session, dict(source.data), vacuum.duid)
+                    for item in plan["routines"]:
+                        live = [r for r in final if r["id"] == item["routine_id"]]
+                        if (
+                            len(live) != 1
+                            or not workflows_match(item["workflow"], live[0]["param"])
+                            or live[0].get("enabled") != item["expected_enabled"]
+                        ):
+                            raise RoutineDataError(
+                                "Final workflow verification failed; inspect job"
+                            )
                     job["status"] = "workflow_restore_verified"
+                    job.pop("failure", None)
                     await store.async_save(archive)
                     return {
                         "job": deepcopy(job),
@@ -537,6 +634,13 @@ def async_setup_restore_services(hass):
                     job["status"] = "partial_or_unknown_do_not_retry_blindly"
                     job["failure"] = _failure_details(err, phase)
                     await store.async_save(archive)
+                    if call.data["return_failure_details"]:
+                        return {
+                            "job": deepcopy(job),
+                            "workflow_verified": False,
+                            "status": job["status"],
+                            "execution_tested": False,
+                        }
                     raise HomeAssistantError(
                         f"Restore stopped during {phase} ({job['failure']['reason']}); "
                         f"inspect job {job_id} "
@@ -572,6 +676,8 @@ def async_setup_restore_services(hass):
         "get_routine_backups": {vol.Optional("backup_id"): cv.string},
         "restore_routines": {
             vol.Optional("expected_revision"): cv.string,
+            vol.Optional("resume_job_id"): cv.string,
+            vol.Optional("return_failure_details", default=False): cv.boolean,
             vol.Required("backup_id"): cv.string,
             vol.Optional("routine_ids"): [_routine_id],
             vol.Optional("room_mapping", default=dict): dict,

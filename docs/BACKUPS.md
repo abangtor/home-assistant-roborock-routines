@@ -40,8 +40,8 @@ some native/cloud operations may already have succeeded. Never blindly retry.
 Use **Refresh backups → Restore recovery jobs** after a disconnect or timeout.
 Review the job and current robot/cloud state before explicitly acknowledging an
 unresolved job. Acknowledgement records review only; it does not retry, resume,
-undo or clean anything. Unresolved jobs block the interactive restore and routine
-management writes. Local history and job review remain available while the
+undo or clean anything. Unresolved jobs block all new restores (UI and automation service calls) and routine
+management writes. A named, inventory-verified resume is the only restore exception. Local history and job review remain available while the
 source Roborock integration is unavailable (the companion must remain loaded).
 
 No automatic backup schedule, retention limit or automatic deletion is introduced.
@@ -110,9 +110,9 @@ with the same backup/subset/mappings, the preview's `current_revision` as
 `clear_invalid_flags: false`: the optional Roborock validity-report endpoint can
 change enablement and is not part of the safe automatic recovery path.
 
-Legacy automation/script calls may continue to omit `expected_revision`; their
-existing service contract is unchanged. New UI callers always supply it, enabling
-the additional stale-preview and unresolved-job checks. Existing write/dock/map/
+Legacy automation/script calls may continue to omit `expected_revision`, but as of
+0.7.2 unresolved-job guards apply to **all** callers. New UI callers always supply
+the revision for the additional stale-preview check. Existing write/dock/map/
 geometry/schedule/read-back guards still apply to every restore. There is no
 automatic retry in either path.
 
@@ -161,3 +161,52 @@ The original recovery path was live-tested on the owner's Q Revo in 0.3.3. The
 0.7 backup-library UI, naming, revision and review additions are tested with HA
 classes and mocked robot/cloud boundaries, plus Chromium desktop/mobile previews.
 No live backup/restore, deployment or cleaning is performed as part of this build.
+
+
+## Resume an interrupted restore (0.7.2)
+
+Do **not** reset the map again or acknowledge a timed-out write just to get past
+its guard. First inspect the job from `get_routine_backups`. A stopped partial job
+can be explicitly resumed against the same source backup:
+
+```yaml
+action: roborock_routines.restore_routines
+data:
+  device_id: YOUR_VACUUM_DEVICE_ID
+  backup_id: ORIGINAL_SOURCE_BACKUP_ID
+  resume_job_id: STOPPED_PARTIAL_JOB_ID
+  dry_run: true
+  confirm: false
+  clear_invalid_flags: false
+  return_failure_details: true
+response_variable: recovery_preview
+```
+
+Supply the original confirmed `zone_ranges` / `room_mapping` if needed. Resume
+uses the job's original routine selection, so omit `routine_ids`. Review
+`plan.ready`, `plan.blockers` and `plan.resume`: the latter identifies already
+verified routine IDs to skip and task acknowledgements to reuse. Preview writes
+nothing to the cloud, robot or local journal.
+
+Only after inspection, call again with `dry_run: false`, `confirm: true`, and the
+preview's `current_revision` as `expected_revision`. The planner reads the current
+robot inventory again; it does not blindly trust the preview. It requires unchanged
+map/room context, supported checkpoints and unchanged routine settings. A lost
+room-task acknowledgement is recoverable only if exactly one inventory record
+matches the ordered rooms and map. Missing/ambiguous records block without retry.
+An unacknowledged **zone** registration cannot be recovered from zone IDs alone;
+its geometry must never be guessed. Acknowledged zone references require the
+saved request and matching task/zone IDs still present in inventory.
+
+The same job ID and recovery snapshot are retained, with durable resume-attempt
+history. Completed routines are read-verified and skipped, confirmed tasks are
+reused, and only unfinished operations are executed. Afterward every target
+workflow and enablement state is checked again. No map commands, routine execution,
+automatic retries, slot cleanup, or validity-flag resets are introduced.
+
+`return_failure_details: true` is optional and backward-compatible: partial
+execution errors return `workflow_verified: false` and `job` with its safe failure
+and pending-operation details. It does **not** mean success; consumers must inspect
+`workflow_verified`. The default remains a service exception plus a durable job.
+This field lets scripts report the actual checkpoint instead of an empty `{}`
+when `continue_on_error` suppresses the exception.

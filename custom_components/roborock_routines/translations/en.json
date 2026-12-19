@@ -183,6 +183,14 @@
         "expected_revision": {
           "name": "Expected revision",
           "description": "Optional fresh revision from management data or a restore preview. Required by the panel to reject stale previews and unresolved recovery jobs; legacy automation calls may omit it."
+        },
+        "resume_job_id": {
+          "name": "Resume interrupted job",
+          "description": "Explicit stopped job ID. Preview verifies robot inventory and cloud state, then confirmed execution skips completed routines and reuses confirmed saved tasks. Never restores the map or blindly retries unknown writes."
+        },
+        "return_failure_details": {
+          "name": "Return checkpoint on failure",
+          "description": "Return workflow_verified: false with the saved job and safe failure details instead of raising a service exception after a partial restore. Does not retry anything."
         }
       }
     },

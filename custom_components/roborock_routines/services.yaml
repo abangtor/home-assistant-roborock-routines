@@ -131,6 +131,13 @@ restore_routines:
       default: false
       selector:
         boolean: {}
+    resume_job_id:
+      selector:
+        text: {}
+    return_failure_details:
+      default: false
+      selector:
+        boolean: {}
 get_management_data:
   fields:
     device_id: *id002
@@ -207,7 +214,6 @@ acknowledge_management_job:
       required: true
       selector:
         text: {}
-
 set_routine_icon:
   fields:
     device_id:
@@ -228,13 +234,12 @@ set_routine_icon:
       selector:
         select:
           options:
-            - auto
-            - routines
-            - whole_house
-            - rooms
-            - zones
-            - calendar
-
+          - auto
+          - routines
+          - whole_house
+          - rooms
+          - zones
+          - calendar
 acknowledge_restore_job:
   fields:
     device_id: *id001
@@ -246,7 +251,6 @@ acknowledge_restore_job:
       default: false
       selector:
         boolean: {}
-
 delete_routine_backup:
   fields:
     device_id: *id001
