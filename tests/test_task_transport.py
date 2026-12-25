@@ -36,6 +36,18 @@ async def test_normal_ack_needs_no_inventory_or_extra_checkpoint(setup_transport
     save.assert_not_called()
 
 
+async def test_inventory_deadline_allows_core_timeout_handling(setup_transport):
+    channel, _, ack, _, _ = setup_transport
+    channel.send_command.side_effect = [TimeoutError(), ack]
+    original_timeout = asyncio.timeout
+    with patch(
+        "custom_components.roborock_routines.task_transport.asyncio.timeout",
+        wraps=original_timeout,
+    ) as timeout:
+        await run(setup_transport)
+    assert [call.args[0] for call in timeout.call_args_list] == [30, 15]
+
+
 @pytest.mark.parametrize(
     "error", [TimeoutError(), RoborockException("Command timed out after 10.0s")]
 )

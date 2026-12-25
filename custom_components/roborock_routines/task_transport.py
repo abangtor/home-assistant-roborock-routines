@@ -40,7 +40,9 @@ async def send_saved_task(channel, task, map_flag, check_context, checkpoint_tim
             await asyncio.sleep(delay)
         await check_context()
         try:
-            async with asyncio.timeout(10):
+            # Core's RPC deadline is 10s. Leave headroom for its timeout and
+            # health-manager reconnect handling instead of cancelling it first.
+            async with asyncio.timeout(15):
                 inventory = inventory_records(await channel.send_command("get_scenes_valid_tids"))
         except (TimeoutError, RoborockException, RoutineDataError):
             continue
