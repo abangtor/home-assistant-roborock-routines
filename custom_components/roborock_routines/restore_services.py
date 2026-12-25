@@ -28,6 +28,7 @@ from .context import resolve_device
 from .recovery import inventory_records, prepare_resume
 from .restore import _rectangle, apply_task_response, build_plan, encoded_workflow, workflows_match
 from .revision import management_revision
+from .task_transport import send_saved_task
 from .zone_store import known_ranges, remember_ranges
 
 
@@ -457,6 +458,21 @@ def async_setup_restore_services(hass):
                             "Integration/account or write permission changed during restore"
                         )
 
+                async def check_task_context():
+                    check_context()
+                    await _require_idle(properties, flag)
+                    await properties.rooms.refresh()
+                    live_rooms = {
+                        r.segment_id: r.raw_name for r in properties.rooms.rooms or [] if r.raw_name
+                    }
+                    if live_rooms != rooms:
+                        raise RoutineDataError("Room table changed during task reconciliation")
+                    check_context()
+
+                async def checkpoint_timeout(evidence):
+                    job["pending_operation"]["timeout_reconciliation"] = deepcopy(evidence)
+                    await store.async_save(archive)
+
                 try:
                     phase = "restore_context"
                     task_ack_cache = deepcopy(resume_cache)
@@ -488,11 +504,11 @@ def async_setup_restore_services(hass):
                             signature = _compact_json([task["command"], task["params"]])
                             if signature in task_ack_cache:
                                 result = deepcopy(task_ack_cache[signature])
+                                evidence = None
                             else:
-                                async with asyncio.timeout(30):
-                                    result = await task_channel.send_command(
-                                        task["command"], params=task["params"]
-                                    )
+                                result, evidence = await send_saved_task(
+                                    task_channel, task, flag, check_task_context, checkpoint_timeout
+                                )
                             phase = "native_task_response_validation"
                             job["pending_operation"]["response_shape"] = _response_shape(result)
                             await store.async_save(archive)
@@ -503,6 +519,7 @@ def async_setup_restore_services(hass):
                                     "routine_id": item["routine_id"],
                                     "task": deepcopy(task),
                                     "acknowledgement": deepcopy(result),
+                                    **({"timeout_reconciliation": evidence} if evidence else {}),
                                 }
                             )
                             job["pending_operation"] = None

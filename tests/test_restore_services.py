@@ -175,6 +175,37 @@ async def test_actual_restore_preserves_id_and_settings_and_records_recovery(has
     assert state["events"].index("save") < state["events"].index("set_scenes_segments")
 
 
+async def test_lost_room_ack_is_reconciled_durably_then_cloud_verified(hass, restore_setup):
+    entry, props, state, store, request = restore_setup
+    ack = [{"tid": "confirmed", "map_flag": 0, "segs": [{"sid": 7}]}]
+
+    async def rpc(command, **kwargs):
+        job = next(iter(state["archive"]["jobs"].values()))
+        assert job["pending_operation"]["task"]["command"] == "set_scenes_segments"
+        if command == "set_scenes_segments":
+            raise TimeoutError()
+        assert command == "get_scenes_valid_tids"
+        assert job["pending_operation"]["timeout_reconciliation"]["status"] == "checking_inventory"
+        return deepcopy(ack)
+
+    props.command.send.side_effect = rpc
+    result = await call(hass, dry_run=False, confirm=True)
+    assert result["workflow_verified"]
+    assert result["job"]["pending_operation"] is None
+    completed = result["job"]["completed"][0]
+    assert completed["timeout_reconciliation"]["status"] == "inventory_verified"
+    assert completed["timeout_reconciliation"]["write_retried"] is False
+    assert [c.args[0] for c in props.command.send.await_args_list] == [
+        "set_scenes_segments",
+        "get_scenes_valid_tids",
+    ]
+    assert request.await_count == 1
+    assert (
+        state["current"][0]["param"]["action"]["items"][0]["param"]["params"]["data"][0]["tid"]
+        == "confirmed"
+    )
+
+
 async def test_blocked_full_zone_prevents_any_other_task_writes(hass, restore_setup):
     entry, props, state, store, request = restore_setup
     state["archive"]["backups"]["saved"] = snapshot([full_routine()])
@@ -211,7 +242,10 @@ async def test_native_timeout_records_pending_operation_and_does_not_retry(hass,
     props.command.send.side_effect = TimeoutError()
     with pytest.raises(HomeAssistantError, match="before any retry"):
         await call(hass, dry_run=False, confirm=True)
-    assert props.command.send.await_count == 1
+    assert [c.args[0] for c in props.command.send.await_args_list] == [
+        "set_scenes_segments",
+        *["get_scenes_valid_tids"] * 3,
+    ]
     request.assert_not_called()
     job = next(iter(state["archive"]["jobs"].values()))
     assert job["status"] == "partial_or_unknown_do_not_retry_blindly"
@@ -348,7 +382,10 @@ async def test_library_wrapped_timeout_is_classified_without_retry(hass, restore
         await call(hass, dry_run=False, confirm=True)
     job = next(iter(state["archive"]["jobs"].values()))
     assert job["failure"]["reason"] == "Request timed out; its outcome may be unknown"
-    assert props.command.send.await_count == 1
+    assert [c.args[0] for c in props.command.send.await_args_list] == [
+        "set_scenes_segments",
+        *["get_scenes_valid_tids"] * 3,
+    ]
     request.assert_not_called()
 
 
@@ -804,7 +841,11 @@ async def test_return_failure_details_preserves_error_checkpoint_and_never_retri
     assert result["workflow_verified"] is False
     assert result["job"]["pending_operation"]["task"]["command"] == "set_scenes_segments"
     assert "timed out" in result["job"]["failure"]["reason"]
-    props.command.send.assert_awaited_once()
+    assert [c.args[0] for c in props.command.send.await_args_list] == [
+        "set_scenes_segments",
+        *["get_scenes_valid_tids"] * 3,
+    ]
+    assert result["job"]["pending_operation"]["timeout_reconciliation"]["status"] == "unconfirmed"
     request.assert_not_called()
 
 

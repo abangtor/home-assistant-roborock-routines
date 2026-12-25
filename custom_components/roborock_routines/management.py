@@ -37,6 +37,7 @@ from .restore import (
 )
 from .restore_services import _failure_details, _properties, _refresh_map, _require_idle, _store
 from .revision import management_revision, revision
+from .task_transport import send_saved_task
 from .zone_store import known_ranges, remember_ranges
 
 KINDS = {
@@ -628,6 +629,15 @@ class RoutineManager:
                 job["pending"] = operation
                 await store.async_save(journal)
 
+            async def checkpoint_timeout(evidence):
+                job["pending"]["timeout_reconciliation"] = deepcopy(evidence)
+                await store.async_save(journal)
+
+            async def check_task_context():
+                await check()
+                if getattr(props, "_mqtt_rpc_channel", None) is not channel:
+                    raise RoutineDataError("Saved-task channel changed during reconciliation")
+
             try:
                 task_ack_cache = {}
                 for task in plan.get("tasks", []):
@@ -636,12 +646,20 @@ class RoutineManager:
                     signature = _compact_json([task["command"], task["params"]])
                     if signature in task_ack_cache:
                         ack = deepcopy(task_ack_cache[signature])
+                        evidence = None
                     else:
-                        async with asyncio.timeout(15):
-                            ack = await channel.send_command(task["command"], params=task["params"])
+                        ack, evidence = await send_saved_task(
+                            channel, task, flag, check_task_context, checkpoint_timeout
+                        )
                     apply_task_response(plan, task, ack, flag)
                     task_ack_cache[signature] = deepcopy(ack)
-                    job["completed"].append({"task": task, "acknowledgement": ack})
+                    job["completed"].append(
+                        {
+                            "task": task,
+                            "acknowledgement": ack,
+                            **({"timeout_reconciliation": evidence} if evidence else {}),
+                        }
+                    )
                     job["pending"] = None
                     await store.async_save(journal)
                 fresh = await async_get_raw_routines(session, dict(source.data), vacuum.duid)

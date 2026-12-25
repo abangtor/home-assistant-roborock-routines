@@ -303,6 +303,48 @@ async def test_preview_does_not_mutate_or_allocate(hass, management_setup):
     ]
 
 
+async def test_editor_save_recovers_lost_room_ack_without_replay(hass, management_setup):
+    _, props, state, journal, request, _ = management_setup
+    state["inventory"] = {}
+    original_rpc = props._mqtt_rpc_channel.send_command.side_effect
+
+    async def lost_ack(command, params=None):
+        if command == "set_scenes_segments":
+            await original_rpc(command, params=params)
+            raise TimeoutError()
+        if state["journal"]["jobs"]:
+            job = next(iter(state["journal"]["jobs"].values()))
+            assert job["pending"]["timeout_reconciliation"]["status"] == "checking_inventory"
+        return await original_rpc(command, params=params)
+
+    props._mqtt_rpc_channel.send_command.side_effect = lost_ack
+    data = draft()
+    data["rebuild_tasks"] = True
+    data["steps"][0]["settings"]["repeat"] = 1
+    result = await manage(
+        hass,
+        "save",
+        expected_revision=management_revision(state["current"], 0, {7: "Kitchen"}),
+        dry_run=False,
+        confirm=True,
+        **data,
+    )
+    job = next(iter(state["journal"]["jobs"].values()))
+    assert job["pending"] is None
+    assert job["completed"][0]["timeout_reconciliation"]["status"] == "inventory_verified"
+    assert [c.args[0] for c in props.command.send.await_args_list] == [
+        "get_scenes_valid_tids",
+        "set_scenes_segments",
+        "get_scenes_valid_tids",
+    ]
+    assert request.await_count == 1
+    assert result["verified"] and job["status"] == "verified"
+    assert (
+        state["current"][0]["param"]["action"]["items"][0]["param"]["params"]["data"][0]["tid"]
+        == "new-task"
+    )
+
+
 async def test_update_and_rename_preserve_ids_and_reuse_task(hass, management_setup):
     _, props, state, _, request, _ = management_setup
     d = draft()

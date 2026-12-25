@@ -37,6 +37,8 @@ Version 0.7.1 adds confirmed **Delete backup** / `delete_routine_backup`, protec
 snapshots referenced by unresolved jobs and preserving recovery-job history.
 Version 0.7.2 adds explicit inventory-verified interrupted-restore resume, structured
 failure responses, and unresolved-job protection for automation calls too.
+Version 0.7.3 handles lost room-task acknowledgements with bounded read-only
+inventory reconciliation in both restore and editor saves. No write is resent.
 
 See [local backups and service-call examples](docs/BACKUPS.md). Restore repairs
 **existing IDs**; it does not recreate deleted routines, overwrite changed schedules,
@@ -480,10 +482,24 @@ numeric native error code when available), plus the shape of an unsupported
 native acknowledgement. Arbitrary transport/auth payloads are not retained in
 these diagnostics. A native-task timeout or
 cloud timeout can mean the operation succeeded. The companion does **not** retry
-or automatically resume/rollback mutations; the underlying official device
+or automatically replay/rollback mutations; the underlying official device
 transport remains responsible for its own delivery behaviour. Some task
 registrations may remain on the robot after a partial failure. There is no
 verified cleanup command, so the integration does not guess one.
+
+From 0.7.3, a recognized **room-task registration timeout** first saves a pending
+reconciliation checkpoint and makes at most three read-only inventory requests
+(with 2- and 5-second pauses after the first attempt). Only a unique task matching
+the current map and exact ordered room IDs can be adopted, using the same proof
+as explicit resume. The checkpoint records `timeout_reconciliation` and
+`write_retried: false`. Successful acknowledgement handling is unchanged.
+Duplicate matches, missing tasks, unreadable inventory or changed map/room/runtime
+context leave the job blocked; no automatic integration reload or write retry is
+performed. Zone timeouts still require manual review because zone IDs do not
+prove rectangle geometry. Cloud-write timeouts are not retried either.
+This is recovery from a lost acknowledgement, not a claimed fix to the underlying
+network/firmware connection. A service can run longer while checking inventory;
+inspect its durable job if your client disconnects, instead of calling it again.
 
 Repeated standalone registration tests eventually received native `-10007`
 (`invalid status`) while docked. A subsequent map restore reset the observed zone

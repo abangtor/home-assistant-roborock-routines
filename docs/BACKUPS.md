@@ -163,6 +163,21 @@ classes and mocked robot/cloud boundaries, plus Chromium desktop/mobile previews
 No live backup/restore, deployment or cleaning is performed as part of this build.
 
 
+## Lost room-task acknowledgements (0.7.3)
+
+Restore and editor saves send each native registration once. After an explicit
+room-task timeout they save a checkpoint, then try up to three read-only task
+inventory requests. A unique match for the current map and exact ordered rooms
+can be adopted and normal cloud read-back verification continues. Pending and
+completed checkpoints include `timeout_reconciliation` with read count and
+`write_retried: false` so the evidence survives an interruption.
+
+Missing/ambiguous matches and unavailable inventory still stop safely. Unknown
+zone writes cannot be inferred from IDs; they remain blocked. No automatic reload,
+map restore, cleaning, mutation retry or acknowledgement of failed jobs is added.
+The transport's original timeout is unchanged. New behaviour is covered by mock
+regressions; it is not yet live-tested on a device.
+
 ## Resume an interrupted restore (0.7.2)
 
 Do **not** reset the map again or acknowledge a timed-out write just to get past
