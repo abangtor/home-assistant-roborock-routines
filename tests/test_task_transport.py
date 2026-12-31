@@ -75,6 +75,143 @@ async def test_polls_delayed_visibility_and_transient_read_timeout(setup_transpo
     ) == 1
 
 
+@pytest.mark.parametrize("restart_on_read", [2, 3])
+async def test_waits_through_library_reconnect_before_confirming_task(
+    setup_transport, restart_on_read
+):
+    """Model the observed 10s RPC timeout followed by Core's 10s reconnect backoff."""
+    channel, _, ack, _, save = setup_transport
+    clock = SimpleNamespace(now=0, reads=0, restarted_at=None)
+    read_times = []
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+        clock.now += delay
+
+    async def rpc(command, **kwargs):
+        if command == "set_scenes_segments":
+            clock.now += 10
+            raise RoborockException("Command timed out after 10.0s")
+        assert command == "get_scenes_valid_tids"
+        clock.reads += 1
+        read_times.append(clock.now)
+        if clock.reads <= restart_on_read:
+            clock.now += 10
+            if clock.reads == restart_on_read:
+                clock.restarted_at = clock.now
+            raise RoborockException("Command timed out after 10.0s")
+        if clock.now - clock.restarted_at < 10:
+            raise RoborockException(
+                "Failed to publish MQTT message: "
+                "Could not publish message, MQTT client not connected"
+            )
+        return deepcopy(ack)
+
+    channel.send_command.side_effect = rpc
+    with patch(
+        "custom_components.roborock_routines.task_transport.asyncio.sleep", side_effect=sleep
+    ):
+        result, evidence = await send_saved_task(
+            channel, setup_transport[1], 0, setup_transport[3], save
+        )
+    assert result == ack
+    assert evidence == {
+        "status": "inventory_verified",
+        "read_attempts": restart_on_read + 1,
+        "write_retried": False,
+    }
+    assert read_times[-1] - clock.restarted_at >= 10
+    assert delays == [2, 15] + ([15] if restart_on_read == 3 else [])
+    assert [c.args[0] for c in channel.send_command.await_args_list] == [
+        "set_scenes_segments",
+        *(["get_scenes_valid_tids"] * (restart_on_read + 1)),
+    ]
+
+
+async def test_reconnected_inventory_cannot_confirm_a_genuinely_missing_task(setup_transport):
+    channel, _, _, _, save = setup_transport
+    error = RoborockException("Command timed out after 10.0s")
+    channel.send_command.side_effect = [error, error, error, [], []]
+    with pytest.raises(RoborockException) as raised:
+        await run(setup_transport)
+    assert raised.value is error
+    assert channel.send_command.await_count == 5
+    assert save.await_args.args[0] == {
+        "status": "unconfirmed",
+        "read_attempts": 4,
+        "write_retried": False,
+    }
+
+
+async def test_permanently_unavailable_inventory_has_four_bounded_reads(setup_transport):
+    channel, _, _, _, save = setup_transport
+    error = TimeoutError()
+    channel.send_command.side_effect = error
+    original_timeout = asyncio.timeout
+    with (
+        patch("custom_components.roborock_routines.task_transport.asyncio.sleep") as sleep,
+        patch(
+            "custom_components.roborock_routines.task_transport.asyncio.timeout",
+            wraps=original_timeout,
+        ) as timeout,
+    ):
+        with pytest.raises(TimeoutError) as raised:
+            await send_saved_task(channel, setup_transport[1], 0, setup_transport[3], save)
+    assert raised.value is error
+    assert [c.args[0] for c in sleep.await_args_list] == [2, 15, 15]
+    assert [c.args[0] for c in timeout.call_args_list] == [30, 15, 15, 15, 15]
+    assert [c.args[0] for c in channel.send_command.await_args_list] == [
+        "set_scenes_segments",
+        *(["get_scenes_valid_tids"] * 4),
+    ]
+    assert save.await_args.args[0]["read_attempts"] == 4
+
+
+async def test_cancellation_during_reconnect_grace_prevents_further_reads(setup_transport):
+    channel, task, _, check, save = setup_transport
+    channel.send_command.side_effect = TimeoutError()
+    with patch(
+        "custom_components.roborock_routines.task_transport.asyncio.sleep",
+        side_effect=[None, asyncio.CancelledError()],
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await send_saved_task(channel, task, 0, check, save)
+    assert [c.args[0] for c in channel.send_command.await_args_list] == [
+        "set_scenes_segments",
+        "get_scenes_valid_tids",
+        "get_scenes_valid_tids",
+    ]
+    assert save.await_args.args[0]["status"] == "checking_inventory"
+
+
+async def test_context_change_after_reconnect_grace_stops_before_read(setup_transport):
+    channel, task, _, check, save = setup_transport
+    channel.send_command.side_effect = TimeoutError()
+    check.side_effect = [None, None, RoutineDataError("context changed")]
+    with patch("custom_components.roborock_routines.task_transport.asyncio.sleep") as sleep:
+        with pytest.raises(RoutineDataError, match="context changed"):
+            await send_saved_task(channel, task, 0, check, save)
+    assert [c.args[0] for c in sleep.await_args_list] == [2, 15]
+    assert [c.args[0] for c in channel.send_command.await_args_list] == [
+        "set_scenes_segments",
+        "get_scenes_valid_tids",
+        "get_scenes_valid_tids",
+    ]
+
+
+async def test_reconnected_match_must_be_checkpointed_before_returning(setup_transport):
+    channel, _, ack, _, save = setup_transport
+    channel.send_command.side_effect = [TimeoutError(), TimeoutError(), TimeoutError(), ack]
+    save.side_effect = [None, OSError("disk full")]
+    with pytest.raises(OSError, match="disk full"):
+        await run(setup_transport)
+    assert save.await_args.args[0]["status"] == "inventory_verified"
+    assert [c.args[0] for c in channel.send_command.await_args_list].count(
+        "set_scenes_segments"
+    ) == 1
+
+
 @pytest.mark.parametrize(
     "change", ["absent", "duplicate", "wrong_map", "wrong_order", "zone", "bad"]
 )
@@ -93,13 +230,13 @@ async def test_ambiguous_or_wrong_inventory_never_guesses(setup_transport, chang
         record[0]["zones"] = [{"zid": 0}]
     else:
         record = {"invalid": True}
-    channel.send_command.side_effect = [TimeoutError(), record, record, record]
+    channel.send_command.side_effect = [TimeoutError(), record, record, record, record]
     with pytest.raises(TimeoutError):
         await run(setup_transport)
     calls = channel.send_command.await_args_list
     assert calls[0].args[0] == "set_scenes_segments"
     assert all(c.args[0] == "get_scenes_valid_tids" for c in calls[1:])
-    assert len(calls) <= 4
+    assert len(calls) <= 5
     assert save.await_args.args[0]["status"] in ("unconfirmed", "ambiguous_inventory")
 
 

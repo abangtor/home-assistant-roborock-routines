@@ -163,10 +163,10 @@ classes and mocked robot/cloud boundaries, plus Chromium desktop/mobile previews
 No live backup/restore, deployment or cleaning is performed as part of this build.
 
 
-## Lost room-task acknowledgements (0.7.3)
+## Lost room-task acknowledgements (0.7.3; reconnect window fixed in 0.7.4)
 
 Restore and editor saves send each native registration once. After an explicit
-room-task timeout they save a checkpoint, then try up to three read-only task
+room-task timeout they save a checkpoint, then try up to four read-only task
 inventory requests. A unique match for the current map and exact ordered rooms
 can be adopted and normal cloud read-back verification continues. Pending and
 completed checkpoints include `timeout_reconciliation` with read count and
@@ -175,8 +175,25 @@ completed checkpoints include `timeout_reconciliation` with read count and
 Missing/ambiguous matches and unavailable inventory still stop safely. Unknown
 zone writes cannot be inferred from IDs; they remain blocked. No automatic reload,
 map restore, cleaning, mutation retry or acknowledgement of failed jobs is added.
-The transport's original timeout is unchanged. New behaviour is covered by mock
-regressions; it is not yet live-tested on a device.
+The transport's original timeout is unchanged. Each inventory read has a
+15-second deadline; the pauses before reads 2, 3 and 4 are 2, 15 and 15 seconds.
+This gives the library's observed 10-second MQTT reconnect backoff time to finish,
+including when other successful traffic delays its health-manager restart until
+the third inventory read. It does not add its own session restart or change
+the shared library's connection behavior.
+
+The previous 2- and 5-second pauses could exhaust reconciliation during that
+reconnect delay. A controlled Q Revo observation confirmed local status requests
+still worked while MQTT stopped answering: the library restarted MQTT, but the
+last inventory read ran five seconds later and failed because the client was
+still disconnected. After reconnect, inventory was readable again. The missing
+room task still needed explicitly approved recovery; waiting cannot create a
+task that never registered.
+
+The 0.7.4 timing change is covered by synthetic-clock and restore/editor journal
+regressions, not yet deployed/live-tested. A slower reconnect, unreadable
+inventory or a genuinely absent task still leaves the job unresolved. No claim
+is made that this fixes the underlying intermittent MQTT loss.
 
 ## Resume an interrupted restore (0.7.2)
 

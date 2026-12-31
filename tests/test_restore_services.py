@@ -87,17 +87,20 @@ async def restore_setup(hass, source, entry):
 
 
 async def call(hass, service="restore_routines", **kwargs):
-    return await hass.services.async_call(
-        "roborock_routines",
-        service,
-        {
-            "device_id": "device-1",
-            **({"backup_id": "saved"} if service == "restore_routines" else {}),
-            **kwargs,
-        },
-        blocking=True,
-        return_response=True,
-    )
+    # These tests assert service/journal behavior, not wall-clock delays. The
+    # transport's synthetic-clock regressions separately assert reconnect timing.
+    with patch("custom_components.roborock_routines.task_transport.asyncio.sleep", new=AsyncMock()):
+        return await hass.services.async_call(
+            "roborock_routines",
+            service,
+            {
+                "device_id": "device-1",
+                **({"backup_id": "saved"} if service == "restore_routines" else {}),
+                **kwargs,
+            },
+            blocking=True,
+            return_response=True,
+        )
 
 
 async def test_default_preview_never_registers_tasks_or_updates_cloud(hass, restore_setup):
@@ -175,21 +178,41 @@ async def test_actual_restore_preserves_id_and_settings_and_records_recovery(has
     assert state["events"].index("save") < state["events"].index("set_scenes_segments")
 
 
-async def test_lost_room_ack_is_reconciled_durably_then_cloud_verified(hass, restore_setup):
+@pytest.mark.parametrize("inventory_timeouts", [0, 2, 3])
+async def test_lost_room_ack_is_reconciled_durably_then_cloud_verified(
+    hass, restore_setup, inventory_timeouts
+):
     entry, props, state, store, request = restore_setup
     ack = [{"tid": "confirmed", "map_flag": 0, "segs": [{"sid": 7}]}]
+    reads = 0
+    original_request = request.side_effect
+
+    async def verified_cloud(*args, **kwargs):
+        job = next(iter(state["archive"]["jobs"].values()))
+        assert job["completed"][0]["acknowledgement"] == ack
+        assert job["completed"][0]["timeout_reconciliation"]["read_attempts"] == (
+            inventory_timeouts + 1
+        )
+        return await original_request(*args, **kwargs)
+
+    request.side_effect = verified_cloud
 
     async def rpc(command, **kwargs):
+        nonlocal reads
         job = next(iter(state["archive"]["jobs"].values()))
         assert job["pending_operation"]["task"]["command"] == "set_scenes_segments"
         if command == "set_scenes_segments":
             raise TimeoutError()
         assert command == "get_scenes_valid_tids"
         assert job["pending_operation"]["timeout_reconciliation"]["status"] == "checking_inventory"
+        reads += 1
+        if reads <= inventory_timeouts:
+            raise TimeoutError()
         return deepcopy(ack)
 
     props.command.send.side_effect = rpc
-    result = await call(hass, dry_run=False, confirm=True)
+    with patch("custom_components.roborock_routines.task_transport.asyncio.sleep", new=AsyncMock()):
+        result = await call(hass, dry_run=False, confirm=True)
     assert result["workflow_verified"]
     assert result["job"]["pending_operation"] is None
     completed = result["job"]["completed"][0]
@@ -197,7 +220,7 @@ async def test_lost_room_ack_is_reconciled_durably_then_cloud_verified(hass, res
     assert completed["timeout_reconciliation"]["write_retried"] is False
     assert [c.args[0] for c in props.command.send.await_args_list] == [
         "set_scenes_segments",
-        "get_scenes_valid_tids",
+        *(["get_scenes_valid_tids"] * (inventory_timeouts + 1)),
     ]
     assert request.await_count == 1
     assert (
@@ -244,7 +267,7 @@ async def test_native_timeout_records_pending_operation_and_does_not_retry(hass,
         await call(hass, dry_run=False, confirm=True)
     assert [c.args[0] for c in props.command.send.await_args_list] == [
         "set_scenes_segments",
-        *["get_scenes_valid_tids"] * 3,
+        *["get_scenes_valid_tids"] * 4,
     ]
     request.assert_not_called()
     job = next(iter(state["archive"]["jobs"].values()))
@@ -384,7 +407,7 @@ async def test_library_wrapped_timeout_is_classified_without_retry(hass, restore
     assert job["failure"]["reason"] == "Request timed out; its outcome may be unknown"
     assert [c.args[0] for c in props.command.send.await_args_list] == [
         "set_scenes_segments",
-        *["get_scenes_valid_tids"] * 3,
+        *["get_scenes_valid_tids"] * 4,
     ]
     request.assert_not_called()
 
@@ -843,7 +866,7 @@ async def test_return_failure_details_preserves_error_checkpoint_and_never_retri
     assert "timed out" in result["job"]["failure"]["reason"]
     assert [c.args[0] for c in props.command.send.await_args_list] == [
         "set_scenes_segments",
-        *["get_scenes_valid_tids"] * 3,
+        *["get_scenes_valid_tids"] * 4,
     ]
     assert result["job"]["pending_operation"]["timeout_reconciliation"]["status"] == "unconfirmed"
     request.assert_not_called()

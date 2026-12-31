@@ -9,6 +9,14 @@ from roborock.exceptions import RoborockException
 from .api import RoutineDataError
 from .recovery import inventory_records
 
+# Core may restart MQTT on the second inventory timeout (the write was the
+# first), or one read later if other successful MQTT traffic reset its counter.
+# Its reconnect loop waits at least 10s. A final read after only 5s used to hit
+# "MQTT client not connected" and exhaust reconciliation before it could recover.
+# Give both later attempts a 15s grace; the fourth read also covers a restart
+# triggered by the third read. Only reads are repeated, never the registration.
+_INVENTORY_READ_DELAYS = (0, 2, 15, 15)
+
 
 def is_request_timeout(error):
     """Only recognize explicit timeouts, never device rejection or arbitrary errors."""
@@ -35,7 +43,7 @@ async def send_saved_task(channel, task, map_flag, check_context, checkpoint_tim
 
     await checkpoint_timeout({"status": "checking_inventory", "write_retried": False})
     requested = task["params"]["data"][0]["segs"]
-    for attempt, delay in enumerate((0, 2, 5), start=1):
+    for attempt, delay in enumerate(_INVENTORY_READ_DELAYS, start=1):
         if delay:
             await asyncio.sleep(delay)
         await check_context()
@@ -67,5 +75,11 @@ async def send_saved_task(channel, task, map_flag, check_context, checkpoint_tim
             }
             await checkpoint_timeout(evidence)
             return [deepcopy(matches[0])], evidence
-    await checkpoint_timeout({"status": "unconfirmed", "read_attempts": 3, "write_retried": False})
+    await checkpoint_timeout(
+        {
+            "status": "unconfirmed",
+            "read_attempts": len(_INVENTORY_READ_DELAYS),
+            "write_retried": False,
+        }
+    )
     raise original_error

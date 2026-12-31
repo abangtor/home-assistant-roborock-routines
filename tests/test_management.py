@@ -303,39 +303,58 @@ async def test_preview_does_not_mutate_or_allocate(hass, management_setup):
     ]
 
 
-async def test_editor_save_recovers_lost_room_ack_without_replay(hass, management_setup):
+@pytest.mark.parametrize("inventory_timeouts", [0, 2, 3])
+async def test_editor_save_recovers_lost_room_ack_without_replay(
+    hass, management_setup, inventory_timeouts
+):
     _, props, state, journal, request, _ = management_setup
     state["inventory"] = {}
     original_rpc = props._mqtt_rpc_channel.send_command.side_effect
+    reads = 0
+    original_request = request.side_effect
+
+    async def verified_cloud(*args, **kwargs):
+        job = next(iter(state["journal"]["jobs"].values()))
+        assert job["completed"][0]["timeout_reconciliation"]["read_attempts"] == (
+            inventory_timeouts + 1
+        )
+        return await original_request(*args, **kwargs)
+
+    request.side_effect = verified_cloud
 
     async def lost_ack(command, params=None):
+        nonlocal reads
         if command == "set_scenes_segments":
             await original_rpc(command, params=params)
             raise TimeoutError()
         if state["journal"]["jobs"]:
             job = next(iter(state["journal"]["jobs"].values()))
             assert job["pending"]["timeout_reconciliation"]["status"] == "checking_inventory"
+            reads += 1
+            if reads <= inventory_timeouts:
+                raise TimeoutError()
         return await original_rpc(command, params=params)
 
     props._mqtt_rpc_channel.send_command.side_effect = lost_ack
     data = draft()
     data["rebuild_tasks"] = True
     data["steps"][0]["settings"]["repeat"] = 1
-    result = await manage(
-        hass,
-        "save",
-        expected_revision=management_revision(state["current"], 0, {7: "Kitchen"}),
-        dry_run=False,
-        confirm=True,
-        **data,
-    )
+    with patch("custom_components.roborock_routines.task_transport.asyncio.sleep", new=AsyncMock()):
+        result = await manage(
+            hass,
+            "save",
+            expected_revision=management_revision(state["current"], 0, {7: "Kitchen"}),
+            dry_run=False,
+            confirm=True,
+            **data,
+        )
     job = next(iter(state["journal"]["jobs"].values()))
     assert job["pending"] is None
     assert job["completed"][0]["timeout_reconciliation"]["status"] == "inventory_verified"
     assert [c.args[0] for c in props.command.send.await_args_list] == [
         "get_scenes_valid_tids",
         "set_scenes_segments",
-        "get_scenes_valid_tids",
+        *(["get_scenes_valid_tids"] * (inventory_timeouts + 1)),
     ]
     assert request.await_count == 1
     assert result["verified"] and job["status"] == "verified"

@@ -39,6 +39,8 @@ Version 0.7.2 adds explicit inventory-verified interrupted-restore resume, struc
 failure responses, and unresolved-job protection for automation calls too.
 Version 0.7.3 handles lost room-task acknowledgements with bounded read-only
 inventory reconciliation in both restore and editor saves. No write is resent.
+Version 0.7.4 extends that read window through the library's MQTT reconnect
+backoff; missing or ambiguous tasks still stop safely.
 
 See [local backups and service-call examples](docs/BACKUPS.md). Restore repairs
 **existing IDs**; it does not recreate deleted routines, overwrite changed schedules,
@@ -487,9 +489,12 @@ transport remains responsible for its own delivery behaviour. Some task
 registrations may remain on the robot after a partial failure. There is no
 verified cleanup command, so the integration does not guess one.
 
-From 0.7.3, a recognized **room-task registration timeout** first saves a pending
-reconciliation checkpoint and makes at most three read-only inventory requests
-(with 2- and 5-second pauses after the first attempt). Only a unique task matching
+From 0.7.4, a recognized **room-task registration timeout** first saves a pending
+reconciliation checkpoint and makes at most four read-only inventory requests
+(with 2-, 15- and 15-second pauses after the first attempt). The later pauses
+allow the library's observed 10-second MQTT reconnect backoff to finish, even
+when its health manager restarts on the third inventory read. Each inventory
+request retains its 15-second deadline. Only a unique task matching
 the current map and exact ordered room IDs can be adopted, using the same proof
 as explicit resume. The checkpoint records `timeout_reconciliation` and
 `write_retried: false`. Successful acknowledgement handling is unchanged.
@@ -500,6 +505,10 @@ prove rectangle geometry. Cloud-write timeouts are not retried either.
 This is recovery from a lost acknowledgement, not a claimed fix to the underlying
 network/firmware connection. A service can run longer while checking inventory;
 inspect its durable job if your client disconnects, instead of calling it again.
+The extended window does not force a reconnect or resend the registration.
+If MQTT remains unavailable or the task genuinely does not exist after reconnect,
+the job remains unresolved. Longer reconnect delays can still exceed this bounded
+window. The 0.7.4 timing change is regression-tested, not yet deployed/live-tested.
 
 Repeated standalone registration tests eventually received native `-10007`
 (`invalid status`) while docked. A subsequent map restore reset the observed zone
